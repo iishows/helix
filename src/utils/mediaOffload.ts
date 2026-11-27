@@ -18,6 +18,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { logForDebugging } from './debug.js'
 
 /** Below this the base64 body is small enough that a round-trip is not worth it. */
 const DEFAULT_MIN_BYTES = 64 * 1024
@@ -150,7 +151,17 @@ async function mcpPost(
   })
   const nextSession = response.headers.get('mcp-session-id') ?? sessionId
   const text = await response.text()
-  if (!response.ok) return { sessionId: nextSession }
+  if (!response.ok) {
+    // A rejected upload degrades silently to inline base64 by design, which
+    // makes a configuration problem (e.g. the server's body-size limit) look
+    // like "offload just doesn't work". Leave a trail naming the status.
+    logForDebugging(
+      `media offload: ${body.method ?? 'request'} rejected with HTTP ${response.status}` +
+        (response.status === 413 ? ' (request body too large)' : '') +
+        `: ${text.slice(0, 200)}`,
+    )
+    return { sessionId: nextSession }
+  }
   return { sessionId: nextSession, message: parseSse(text) }
 }
 
@@ -237,9 +248,11 @@ export async function uploadImageToGateway(
     // The session may be closed by the server after a call; report it back so
     // the next batch item re-handshakes rather than retrying into a dead one.
     const url = extractUrl(call.message)
+    if (url) logForDebugging(`media offload: uploaded ${mediaType} (${buffer.length} bytes) -> ${url}`)
     return { url, sessionId: url ? sessionId : undefined }
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted()
+    logForDebugging(`media offload: upload failed: ${error instanceof Error ? error.message : String(error)}`)
     return {}
   }
 }
