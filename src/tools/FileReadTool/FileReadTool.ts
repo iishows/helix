@@ -30,6 +30,13 @@ import { buildTool, type ToolDef } from '../../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../../utils/envUtils.js'
 import { resolveRelocatedAttachmentPath } from '../../utils/storageRelocations.js'
+import {
+  type OffloadableSource,
+  offloadSource,
+  offloadSources,
+  resolveMediaOffloadConfig,
+} from '../../utils/mediaOffload.js'
+import { logForDebugging } from '../../utils/debug.js'
 import { getErrnoCode, isENOENT } from '../../utils/errors.js'
 import {
   addLineNumbers,
@@ -666,11 +673,19 @@ export const FileReadTool = buildTool({
           content: [
             {
               type: 'image',
-              source: {
-                type: 'base64',
-                data: data.file.base64,
-                media_type: data.file.type,
-              },
+              // An offloaded image carries a URL and an empty base64 body; the
+              // URL is what keeps the transcript small while staying readable.
+              source: (data.file as ImageFileWithUrl).url
+                ? {
+                    type: 'url',
+                    url: (data.file as ImageFileWithUrl).url!,
+                    media_type: data.file.type,
+                  }
+                : {
+                    type: 'base64',
+                    data: data.file.base64,
+                    media_type: data.file.type,
+                  },
             },
           ],
         }
@@ -786,7 +801,73 @@ type ImageResult = {
     type: Base64ImageSource['media_type']
     originalSize: number
     dimensions?: ImageDimensions
+    /**
+     * Set when the base64 body was offloaded to object storage. `base64` is then
+     * empty and `url` carries the media; both `toolUseResult` and the emitted
+     * image block read this so the transcript never re-stores the bytes.
+     */
+    url?: string
   }
+}
+
+/** Fallback shape for the offloaded flag on a value typed as the base result. */
+type ImageFileWithUrl = ImageResult['file'] & { url?: string }
+
+/**
+ * Replace a large inline image body with a public URL, in place.
+ *
+ * Best effort: with offloading unconfigured or any upload failure the result is
+ * returned unchanged, so a read never fails because storage is unreachable. The
+ * base64 only leaves the result when `url` is set, so the two stay consistent.
+ */
+async function offloadImageResult(
+  data: ImageResult,
+  signal?: AbortSignal,
+): Promise<ImageResult> {
+  const config = resolveMediaOffloadConfig()
+  if (!config) return data
+  const { source, savedBytes } = await offloadSource(
+    config,
+    { type: 'base64', media_type: data.file.type, data: data.file.base64 },
+    { ...(signal ? { signal } : {}) },
+  )
+  if (source.type !== 'url') return data
+  logForDebugging(`Offloaded image to storage, saved ${savedBytes} bytes of inline base64`)
+  return { ...data, file: { ...data.file, base64: '', url: source.url } }
+}
+
+/**
+ * Replace extracted PDF page images with public URLs, in place.
+ *
+ * A PDF accessed through an OpenAI-compatible upstream only contributes its
+ * metadata text — the page images never reach the model — so leaving tens of
+ * megabytes of base64 in the transcript buys nothing. Offloading keeps the
+ * pages addressable (a vision-capable path can still read them) at a fraction
+ * of the size.
+ */
+/** One extracted PDF page image, as emitted into a meta user message. */
+type PDFPageImageBlock = {
+  type: 'image'
+  source: { type: 'base64'; media_type: Base64ImageSource['media_type']; data: string } | { type: 'url'; url: string }
+}
+
+async function offloadPDFPageBlocks(
+  blocks: PDFPageImageBlock[],
+  signal?: AbortSignal,
+): Promise<PDFPageImageBlock[]> {
+  const config = resolveMediaOffloadConfig()
+  if (!config || blocks.length === 0) return blocks
+  const sources = blocks.map(block => block.source) as OffloadableSource[]
+  const { sources: offloaded, savedBytes } = await offloadSources(config, sources, {
+    ...(signal ? { signal } : {}),
+  })
+  if (savedBytes === 0) return blocks
+  logForDebugging(`Offloaded ${blocks.length} PDF page image(s), saved ${savedBytes} bytes`)
+  return blocks.map((block, index) => {
+    const source = offloaded[index]!
+    if (source === block.source) return block
+    return { type: 'image', source } as PDFPageImageBlock
+  })
 }
 
 function createImageResponse(
@@ -886,14 +967,17 @@ async function callInner(
   if (IMAGE_EXTENSIONS.has(ext)) {
     // Images have their own size limits (token budget + compression) —
     // don't apply the text maxSizeBytes cap.
-    const data = await readImageWithTokenBudget(resolvedFilePath, maxTokens)
+    const raw = await readImageWithTokenBudget(resolvedFilePath, maxTokens)
+    // Swap a large inline body for a storage URL before the result is logged,
+    // persisted as toolUseResult, or emitted as an image block.
+    const data = await offloadImageResult(raw, context.abortController.signal)
     context.nestedMemoryAttachmentTriggers?.add(fullFilePath)
 
     logFileOperation({
       operation: 'read',
       tool: 'FileReadTool',
       filePath: fullFilePath,
-      content: data.file.base64,
+      content: data.file.url ?? data.file.base64,
     })
 
     const metadataText = data.file.dimensions
@@ -935,7 +1019,7 @@ async function callInner(
       })
       const entries = await readdir(extractResult.data.file.outputDir)
       const imageFiles = entries.filter(f => f.endsWith('.jpg')).sort()
-      const imageBlocks = await Promise.all(
+      const rawImageBlocks = await Promise.all(
         imageFiles.map(async f => {
           const imgPath = path.join(extractResult.data.file.outputDir, f)
           const imgBuffer = await readFileAsync(imgPath)
@@ -954,6 +1038,13 @@ async function callInner(
             },
           }
         }),
+      )
+      // A PDF through an OpenAI-compatible upstream only reaches the model as
+      // metadata text; the page images are stored for humans. Offload them so
+      // a multi-page read does not append tens of megabytes to the session.
+      const imageBlocks = await offloadPDFPageBlocks(
+        rawImageBlocks,
+        context.abortController.signal,
       )
       return {
         data: extractResult.data,
@@ -1028,6 +1119,29 @@ async function callInner(
       content: pdfData.file.base64,
     })
 
+    // The document body is a base64 copy of the whole PDF. Offload it to a
+    // storage URL so a large PDF does not bloat the transcript: a native
+    // Messages upstream still reads it by URL, and an OpenAI-compatible one
+    // degrades the document to a labelled link either way. On failure the
+    // original base64 body is kept, so the read never loses the file.
+    let pdfSource: { type: 'base64'; media_type: 'application/pdf'; data: string } | { type: 'url'; url: string } = {
+      type: 'base64',
+      media_type: 'application/pdf',
+      data: pdfData.file.base64,
+    }
+    const pdfOffloadConfig = resolveMediaOffloadConfig()
+    if (pdfOffloadConfig) {
+      const offloaded = await offloadSource(
+        pdfOffloadConfig,
+        { type: 'base64', media_type: 'application/pdf', data: pdfData.file.base64 },
+        { signal: context.abortController.signal },
+      )
+      if (offloaded.source.type === 'url') {
+        logForDebugging(`Offloaded PDF body to storage, saved ${offloaded.savedBytes} bytes`)
+        pdfSource = offloaded.source
+      }
+    }
+
     return {
       data: pdfData,
       newMessages: [
@@ -1035,11 +1149,7 @@ async function callInner(
           content: [
             {
               type: 'document',
-              source: {
-                type: 'base64',
-                media_type: 'application/pdf',
-                data: pdfData.file.base64,
-              },
+              source: pdfSource,
             },
           ],
           isMeta: true,

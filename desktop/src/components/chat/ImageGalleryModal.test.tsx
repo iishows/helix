@@ -399,3 +399,43 @@ describe('ImageGalleryModal · open the original', () => {
     await waitFor(() => expect(reportOpenFailure).toHaveBeenCalledWith('/Users/me/chart.png'))
   })
 })
+
+describe('ImageGalleryModal · offloaded (URL) images', () => {
+  // A Read whose body was offloaded stores a URL and an empty base64 body.
+  // Opening it must show the picture, not "load failed" — the merge step used
+  // to blank `src` for any image carrying `inline`, then fail to decode bytes
+  // that no longer exist.
+  const offloaded = {
+    src: 'https://cos.example.com/offload-abc.png',
+    name: 'offload.png',
+    inline: { mediaType: 'image/png' as const, data: '', url: 'https://cos.example.com/offload-abc.png' },
+  }
+
+  it('shows a URL-only image through the conversation gallery', () => {
+    const getImages = vi.fn(() => [offloaded])
+    render(
+      <ConversationImageGalleryContext.Provider value={getImages}>
+        <ImageGalleryModal open images={[offloaded]} activeIndex={0} onClose={() => {}} onSelect={() => {}} />
+      </ConversationImageGalleryContext.Provider>,
+    )
+
+    const image = document.querySelector('img')
+    expect(image).not.toBeNull()
+    expect(image!.getAttribute('src')).toBe('https://cos.example.com/offload-abc.png')
+    expect(screen.queryByText(/failed/i)).toBeNull()
+  })
+
+  it('shows a URL-only image without a conversation context', () => {
+    render(<ImageGalleryModal open images={[offloaded]} activeIndex={0} onClose={() => {}} onSelect={() => {}} />)
+    const image = document.querySelector('img')
+    expect(image?.getAttribute('src')).toBe('https://cos.example.com/offload-abc.png')
+  })
+
+  it('keeps two different offloaded images distinct', async () => {
+    const { sameGalleryImage } = await import('@/components/chat/conversationImageGallery')
+    const a = { ...offloaded, inline: { ...offloaded.inline, url: 'https://x/a.png' } }
+    const b = { ...offloaded, inline: { ...offloaded.inline, url: 'https://x/b.png' } }
+    expect(sameGalleryImage(a as never, b as never)).toBe(false)
+    expect(sameGalleryImage(a as never, a as never)).toBe(true)
+  })
+})

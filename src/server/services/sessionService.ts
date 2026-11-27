@@ -333,7 +333,10 @@ function omitEntryToolOutputs(entry: RawEntry, agentToolUseIds: Set<string>): bo
       return { ...record, content: '' }
     }
     const source = record.type === 'image' ? record.source as Record<string, unknown> | undefined : undefined
-    if (source && typeof source === 'object' && 'data' in source) {
+    // Only an inline base64 body is stripped to bound the payload. A URL source
+    // is a reference, not bytes, so it is left intact — checking the type, not
+    // the presence of a `data` key, keeps that true for either shape.
+    if (source && typeof source === 'object' && source.type === 'base64') {
       changed = true
       return { ...record, source: { type: source.type, media_type: source.media_type } }
     }

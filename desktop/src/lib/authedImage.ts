@@ -12,6 +12,16 @@ import { apiGetBlob, getBaseUrl } from '../api/client'
  * Only URLs on the local server's own origin are fetched: the credential must not
  * follow an arbitrary image URL to another host.
  */
+/** Whether `src` points at this app's own server, the only origin it will fetch. */
+export function isLocalServerImageUrl(src: string): boolean {
+  try {
+    const base = new URL(getBaseUrl())
+    return new URL(src, base).origin === base.origin
+  } catch {
+    return false
+  }
+}
+
 export async function fetchServerImageBlobUrl(src: string, bypassCache = false): Promise<string> {
   const base = new URL(getBaseUrl())
   const target = new URL(src, base)
@@ -38,6 +48,10 @@ export function attachAuthedImageFallback(container: HTMLElement): () => void {
     if (!(image instanceof HTMLImageElement) || image.dataset.authedFallback) return
     const src = image.getAttribute('src')
     if (!src || src.startsWith('blob:') || src.startsWith('data:')) return
+    // A remote image (object storage, another host) is not served by this
+    // server; fetching it here would only 404 against the wrong origin. Local
+    // images still go through the credential retry.
+    if (!isLocalServerImageUrl(src)) return
     image.dataset.authedFallback = '1'
     void fetchServerImageBlobUrl(src).then((url) => {
       if (detached) {

@@ -68,6 +68,7 @@ export type SavedProvider = {
   toolSearchEnabled?: boolean
   disableExperimentalBetas?: boolean
   supportsNestedToolResultMedia?: boolean
+  mediaOffload?: boolean
   requestCompatibility?: RequestCompatibility
   imageGeneration?: ImageGenerationConfig
   notes?: string
@@ -88,6 +89,7 @@ export type CreateProviderInput = {
   toolSearchEnabled?: boolean
   disableExperimentalBetas?: boolean
   supportsNestedToolResultMedia?: boolean
+  mediaOffload?: boolean
   requestCompatibility?: RequestCompatibility
   imageGeneration?: ImageGenerationConfig
   notes?: string
@@ -107,6 +109,7 @@ export type UpdateProviderInput = {
   toolSearchEnabled?: boolean
   disableExperimentalBetas?: boolean
   supportsNestedToolResultMedia?: boolean
+  mediaOffload?: boolean
   requestCompatibility?: RequestCompatibility | null
   imageGeneration?: ImageGenerationConfig | null
   notes?: string

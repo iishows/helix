@@ -57,6 +57,32 @@ import {
   isDeepSeekAccountProviderId,
 } from './deepseekAccountProvider.js'
 
+/**
+ * Media offload: when enabled, a `Read` of a large image/PDF uploads the body
+ * to the gateway's object storage and keeps only the returned URL, so the
+ * session transcript stays small. These are managed keys so switching provider
+ * (or disabling) rewrites them instead of leaking a stale credential.
+ */
+export const MEDIA_OFFLOAD_BASE_URL_ENV_KEY = 'HAHA_MEDIA_OFFLOAD_BASE_URL'
+export const MEDIA_OFFLOAD_TOKEN_ENV_KEY = 'HAHA_MEDIA_OFFLOAD_TOKEN'
+export const MEDIA_OFFLOAD_ENABLED_ENV_KEY = 'HAHA_MEDIA_OFFLOAD'
+
+/**
+ * Only the official gateway enables offload. A third-party Anthropic/OpenAI
+ * relay would answer the upload call with a 404, so the read would pay a
+ * round-trip for nothing. Opt-in per deployment, never inferred from a model.
+ */
+const MEDIA_OFFLOAD_GATEWAY_ORIGINS = new Set(['https://router.doitx.ai'])
+
+/** True when `url` belongs to a gateway that serves `cos_upload_image`. */
+export function isMediaOffloadGateway(url: string): boolean {
+  try {
+    return MEDIA_OFFLOAD_GATEWAY_ORIGINS.has(new URL(url).origin)
+  } catch {
+    return false
+  }
+}
+
 export const MANAGED_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_API_KEY',
@@ -90,9 +116,46 @@ export const MANAGED_PROVIDER_ENV_KEYS = [
   IMAGE_GENERATION_API_KEY_ENV_KEY,
   IMAGE_GENERATION_MODEL_ENV_KEY,
   IMAGE_GENERATION_PROTOCOL_ENV_KEY,
+  MEDIA_OFFLOAD_BASE_URL_ENV_KEY,
+  MEDIA_OFFLOAD_TOKEN_ENV_KEY,
+  MEDIA_OFFLOAD_ENABLED_ENV_KEY,
 ] as const
 
 const AUTH_ENV_KEYS = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'])
+
+/**
+ * Enable media offload for a provider that points at the official gateway and
+ * carries a credential the gateway's `/mcp` accepts.
+ *
+ * `McpAuth` treats a normalized key of >= 48 chars as an sk- API key and any
+ * other non-empty value as an access token, so both credential shapes work;
+ * anything too short would be rejected, and enabling offload for it would only
+ * cost a failed round-trip per image. When offload does not apply the env is
+ * left empty and `resolveMediaOffloadConfig` stays disabled.
+ */
+function buildMediaOffloadEnv(
+  provider: SavedProvider,
+  presetDefaultEnv: Record<string, string>,
+): Record<string, string> {
+  // The provider setting wins when present: an explicit choice to turn it off is
+  // honoured even on the official gateway, and an explicit choice to turn it on
+  // is still limited to a gateway that actually serves the upload tool.
+  const wantsOffload = provider.mediaOffload ?? isMediaOffloadGateway(provider.baseUrl)
+  if (!wantsOffload || !isMediaOffloadGateway(provider.baseUrl)) return {}
+  const key = resolveProviderApiKey(provider, presetDefaultEnv)
+  // access_token is a 32-char UUID; an sk- key normalizes to 48. Shorter means
+  // the provider has no credential /mcp would accept.
+  if (key.length < 32) return {}
+  // The MCP endpoint is served at the origin root, not under the provider's API
+  // prefix: a base URL of `https://router.doitx.ai/v1` must inject the bare
+  // origin or the client would POST to `.../v1/mcp` (404). Strip path and query.
+  const origin = new URL(provider.baseUrl).origin
+  return {
+    [MEDIA_OFFLOAD_ENABLED_ENV_KEY]: '1',
+    [MEDIA_OFFLOAD_BASE_URL_ENV_KEY]: origin,
+    [MEDIA_OFFLOAD_TOKEN_ENV_KEY]: key,
+  }
+}
 const MODEL_SLOTS = ['main', 'haiku', 'sonnet', 'opus'] as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -572,6 +635,7 @@ export function buildProviderManagedEnv(
     }),
     ANTHROPIC_BASE_URL: baseUrl,
     ...buildProviderAuthEnv(provider, presetDefaultEnv, needsProxy),
+    ...buildMediaOffloadEnv(provider, presetDefaultEnv),
     ANTHROPIC_MODEL: runtimeModels.main,
     ...(runtimeModels.fable && {
       ANTHROPIC_DEFAULT_FABLE_MODEL: runtimeModels.fable,

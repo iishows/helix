@@ -43,6 +43,9 @@ export function ToolResultImages({ images, omitted = 0, originalPath, toolName, 
     if (sources.length === 0) return
     const created: string[] = []
     const urls = sources.map((image) => {
+      // An offloaded image already carries a public URL; only inline base64
+      // needs decoding into an object URL (which the cleanup must then revoke).
+      if (image.url) return image.url
       try {
         const url = URL.createObjectURL(toolResultImageToBlob(image))
         created.push(url)
@@ -145,7 +148,9 @@ function useStableImages(images: ToolResultImage[]): ToolResultImage[] {
 
 function sameImages(a: ToolResultImage[], b: ToolResultImage[]): boolean {
   return a.length === b.length && a.every((image, index) => (
-    image.mediaType === b[index]!.mediaType && image.data === b[index]!.data
+    image.mediaType === b[index]!.mediaType &&
+    image.data === b[index]!.data &&
+    image.url === b[index]!.url
   ))
 }
 

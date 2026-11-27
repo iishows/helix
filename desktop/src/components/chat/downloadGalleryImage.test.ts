@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { downloadGalleryImage } from '@/components/chat/downloadGalleryImage'
 import { fetchServerImageBlobUrl } from '@/lib/authedImage'
 
-vi.mock('@/lib/authedImage', () => ({ fetchServerImageBlobUrl: vi.fn() }))
+vi.mock('@/lib/authedImage', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/authedImage')>('@/lib/authedImage')
+  return {
+    isLocalServerImageUrl: actual.isLocalServerImageUrl,
+    fetchServerImageBlobUrl: vi.fn(),
+  }
+})
 
 describe('downloadGalleryImage', () => {
   const downloads: Array<{ href: string; name: string }> = []

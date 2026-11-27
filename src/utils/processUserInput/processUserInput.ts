@@ -47,6 +47,7 @@ import {
   maybeResizeAndDownsampleImageBlock,
 } from '../imageResizer.js'
 import { storeImages } from '../imageStore.js'
+import { offloadSource, resolveMediaOffloadConfig } from '../mediaOffload.js'
 import {
   createCommandInputMessage,
   createSystemMessage,
@@ -278,6 +279,22 @@ function applyTruncation(content: string): string {
   return content
 }
 
+/**
+ * Replace a large pasted-image body with a storage URL.
+ *
+ * Best effort: with offloading unconfigured or any upload failure the block is
+ * returned unchanged, so pasting an image never fails because storage is
+ * unreachable.
+ */
+async function maybeOffloadImageBlock(block: ContentBlockParam): Promise<ContentBlockParam> {
+  if (block.type !== 'image' || block.source.type !== 'base64') return block
+  const config = resolveMediaOffloadConfig()
+  if (!config) return block
+  const { source } = await offloadSource(config, block.source)
+  if (source.type !== 'url') return block
+  return { type: 'image', source: { type: 'url', url: source.url } }
+}
+
 async function processUserInputBase(
   input: string | Array<ContentBlockParam>,
   mode: PromptInputMode,
@@ -415,7 +432,11 @@ async function processUserInputBase(
       // If we have a source path but no dimensions, still add source info
       imageMetadataTexts.push(`[Image source: ${sourcePath}]`)
     }
-    imageContentBlocks.push(resized.block)
+    // A pasted screenshot is stored in the transcript twice (message content and
+    // the tool result mirror). Swap a large body for a storage URL so the
+    // session file stays small — the model reads the URL the same way.
+    const offloaded = await maybeOffloadImageBlock(resized.block)
+    imageContentBlocks.push(offloaded)
   }
   queryCheckpoint('query_pasted_image_processing_end')
 

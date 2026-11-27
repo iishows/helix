@@ -19,6 +19,9 @@ function hasCapturedPixels(image: GalleryImage): boolean {
 
 export function sameGalleryImage(left: GalleryImage, right: GalleryImage): boolean {
   if (left.inline && right.inline) {
+    // Offloaded images carry a URL and an empty `data`; comparing bodies alone
+    // would treat any two of them as the same picture. The URL is the identity.
+    if (left.inline.url || right.inline.url) return left.inline.url === right.inline.url
     return left.inline.mediaType === right.inline.mediaType && left.inline.data === right.inline.data
   }
   return Boolean(left.src && left.src === right.src)

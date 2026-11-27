@@ -92,6 +92,12 @@ export const ModelContextWindowsSchema = z.record(
 export const ToolSearchEnabledSchema = z.boolean()
 export const DisableExperimentalBetasSchema = z.boolean()
 export const SupportsNestedToolResultMediaSchema = z.boolean()
+/**
+ * Offload large media a Read returns to object storage and keep only the URL.
+ * `undefined` means "decide automatically": on for the official gateway, off
+ * for any other provider (which may not serve `cos_upload_image`).
+ */
+export const MediaOffloadSchema = z.boolean()
 
 const RequestCapabilitySchema = z.enum(['auto', 'supported', 'unsupported'])
 const OutputTokenBudgetSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
@@ -133,6 +139,7 @@ export const SavedProviderSchema = z.object({
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
   disableExperimentalBetas: DisableExperimentalBetasSchema.optional(),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),
+  mediaOffload: MediaOffloadSchema.optional(),
   requestCompatibility: RequestCompatibilitySchema.optional(),
   imageGeneration: ImageGenerationConfigSchema.optional(),
   notes: z.string().optional(),
@@ -161,6 +168,7 @@ export const CreateProviderSchema = z.object({
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
   disableExperimentalBetas: DisableExperimentalBetasSchema.optional(),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),
+  mediaOffload: MediaOffloadSchema.optional(),
   requestCompatibility: RequestCompatibilitySchema.optional(),
   imageGeneration: ImageGenerationConfigSchema.optional(),
   notes: z.string().optional(),
@@ -180,6 +188,7 @@ export const UpdateProviderSchema = z.object({
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
   disableExperimentalBetas: DisableExperimentalBetasSchema.optional(),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),
+  mediaOffload: MediaOffloadSchema.optional(),
   requestCompatibility: RequestCompatibilitySchema.nullable().optional(),
   imageGeneration: ImageGenerationConfigSchema.nullable().optional(),
   notes: z.string().optional(),
@@ -192,6 +201,7 @@ export const TestProviderSchema = z.object({
   authStrategy: ProviderAuthStrategySchema.optional(),
   apiFormat: ApiFormatSchema.default('anthropic'),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),
+  mediaOffload: MediaOffloadSchema.optional(),
   requestCompatibility: RequestCompatibilitySchema.optional(),
   /**
    * Preset the config derives from, so an unsaved test resolves the same per-model

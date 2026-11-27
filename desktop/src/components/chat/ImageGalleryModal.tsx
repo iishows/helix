@@ -5,6 +5,7 @@ import { Modal } from '@/components/ui/Modal'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { ZoomableImage, type ZoomableImageProps } from '@/components/ui/ZoomableImage'
 import { useAuthedImageFallback } from '../../lib/useAuthedImageFallback'
+import { isLocalServerImageUrl } from '../../lib/authedImage'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { isRootedLocalPath } from '@/lib/handlePreviewLink'
 import { openLocalFileWithSystem, reportOpenFailure } from '@/lib/systemFileOpen'
@@ -26,6 +27,12 @@ function useGalleryImageSource(image: GalleryImage) {
   const [decoded, setDecoded] = useState<{ image: GalleryImage; url: string | null } | null>(null)
   useEffect(() => {
     if (image.src || !image.inline) return
+    // An offloaded image carries a URL and no base64 body; decoding it would
+    // throw and surface as a load failure. Its URL is the source.
+    if (image.inline.url) {
+      setDecoded({ image, url: image.inline.url })
+      return
+    }
     try {
       const url = URL.createObjectURL(toolResultImageToBlob(image.inline))
       setDecoded({ image, url })
@@ -45,12 +52,18 @@ function AuthedZoomableImage({ image, onError, ...props }: Omit<ZoomableImagePro
   const t = useTranslation()
   const { src, failed: decodeFailed } = useGalleryImageSource(image)
   const [failed, setFailed] = useState(false)
-  const authed = useAuthedImageFallback(src, () => {
+  // The credential fallback re-fetches from the local server, which refuses any
+  // other origin. A remote URL (object storage, another host) must not go
+  // through it: it would be reported as failed even though the browser loads it
+  // fine — that is exactly how the thumbnail rendered. Let the <img> load it.
+  const remote = !!src && !isLocalServerImageUrl(src)
+  const authed = useAuthedImageFallback(remote ? undefined : src, () => {
     setFailed(true)
     onError?.()
   })
   if (decodeFailed || failed) return <ErrorState title={t('chat.imageLoadFailed')} detail={image.name} />
-  return src ? <ZoomableImage {...props} src={authed.src ?? src} onError={authed.onError} /> : null
+  if (!src) return null
+  return <ZoomableImage {...props} src={remote ? src : authed.src ?? src} onError={remote ? onError : authed.onError} />
 }
 
 export function ImageGalleryModal(props: Props) {
@@ -65,7 +78,9 @@ function mergeGalleryImages(history: GalleryImage[], local: GalleryImage[]): Gal
   for (const image of local) {
     const index = all.findIndex((candidate) => sameGalleryImage(candidate, image))
     // A tool strip's blob belongs to that row; the viewer owns its decoded copy.
-    const owned = image.inline ? { ...image, src: '' } : image
+    // An offloaded image has a URL instead of bytes — keep it as the source
+    // rather than blanking it (there is nothing to decode from `data`).
+    const owned = image.inline && !image.inline.url ? { ...image, src: '' } : image
     if (index < 0) all.push(owned)
     else all[index] = owned
   }

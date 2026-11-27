@@ -79,6 +79,9 @@ const SPONSOR_LOGOS: Record<string, string> = {
 const FORM_SECTION_LABEL = 'block text-[13px] font-semibold text-[var(--color-text-secondary)]'
 /** Field label matching `Input`'s own, for the fields that cannot use `Input` directly. */
 const FORM_FIELD_LABEL = 'text-sm font-medium text-[var(--color-text-primary)]'
+
+/** `auto` stores nothing and lets the server pick per gateway. */
+type MediaOffloadChoice = 'auto' | 'on' | 'off'
 /** 11px helper line under a field. */
 const FORM_HINT = 'text-[11px] leading-[1.5] text-[var(--color-text-tertiary)]'
 
@@ -1256,6 +1259,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
   const [toolSearchConfirmOpen, setToolSearchConfirmOpen] = useState(false)
   const [disableExperimentalBetas, setDisableExperimentalBetas] = useState(provider?.disableExperimentalBetas ?? false)
   const [supportsNestedToolResultMedia, setSupportsNestedToolResultMedia] = useState(provider?.supportsNestedToolResultMedia ?? true)
+  // undefined keeps the server's automatic default (on for the official gateway).
+  const [mediaOffload, setMediaOffload] = useState<boolean | undefined>(provider?.mediaOffload)
   const [imageGeneration, setImageGeneration] = useState<ImageGenerationFormValue>({
     enabled: Boolean(initialImageGeneration),
     model: initialImageGeneration?.model ?? '',
@@ -1804,6 +1809,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
           toolSearchEnabled,
           ...(disableExperimentalBetas && { disableExperimentalBetas }),
           supportsNestedToolResultMedia,
+          ...(mediaOffload !== undefined && { mediaOffload }),
           ...(storedImageGeneration !== undefined && { imageGeneration: storedImageGeneration }),
           notes: notes.trim() || undefined,
         })
@@ -1823,6 +1829,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
           toolSearchEnabled,
           disableExperimentalBetas,
           supportsNestedToolResultMedia,
+          ...(mediaOffload !== undefined && { mediaOffload }),
           imageGeneration: storedImageGeneration ?? null,
           notes: notes.trim() || undefined,
         }
@@ -2194,6 +2201,46 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
               </Tooltip>
             </div>
           ))}
+        </div>
+
+        {/* Media offload is three-state: unset follows the gateway default, so a
+            plain on/off checkbox would misreport the automatic case. */}
+        <div className="flex flex-col gap-1">
+          <div className="inline-flex items-center gap-1">
+            <span className={FORM_FIELD_LABEL}>{t('settings.providers.mediaOffload')}</span>
+            <Tooltip content={t('settings.providers.mediaOffloadDesc')} placement="top-start" className="[overflow-wrap:anywhere]">
+              <IconButton
+                icon={<Info size={12} strokeWidth={2} aria-hidden="true" />}
+                label={t('settings.providers.mediaOffload')}
+                showTooltip={false}
+                size="2xs"
+                tone="muted"
+              />
+            </Tooltip>
+          </div>
+          <Dropdown<MediaOffloadChoice>
+            items={[
+              { value: 'auto' as const, label: t('settings.providers.mediaOffload_auto') },
+              { value: 'on' as const, label: t('settings.providers.mediaOffload_on') },
+              { value: 'off' as const, label: t('settings.providers.mediaOffload_off') },
+            ]}
+            value={mediaOffload === true ? 'on' : mediaOffload === false ? 'off' : 'auto'}
+            onChange={(next) => setMediaOffload(next === 'auto' ? undefined : next === 'on')}
+            width="100%"
+            className="block w-full"
+            trigger={
+              <Button variant="secondary" size="md" block className="h-auto min-h-10 gap-3 py-2">
+                <span className="min-w-0 flex-1 truncate text-left">{
+                  mediaOffload === true
+                    ? t('settings.providers.mediaOffload_on')
+                    : mediaOffload === false
+                      ? t('settings.providers.mediaOffload_off')
+                      : t('settings.providers.mediaOffload_auto')
+                }</span>
+                <ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
+              </Button>
+            }
+          />
         </div>
 
         <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)]">

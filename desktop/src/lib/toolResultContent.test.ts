@@ -136,7 +136,8 @@ describe('extractToolResultImages · media type allowlist', () => {
 
 describe('extractToolResultImages · source', () => {
   it.each([
-    ['a url source', { type: 'url', url: 'https://example.com/a.png' }],
+    // A `url` source now renders (see the offloaded-URL block below); only the
+    // shapes with no readable pixels are refused here.
     ['a source without a type', { media_type: 'image/png', data: 'QUJD' }],
     ['a file source', { type: 'file', file_id: 'file_1', media_type: 'image/png', data: 'QUJD' }],
     ['a string source', 'QUJD'],
@@ -556,5 +557,44 @@ describe('toolResultImageToBlob', () => {
 
   it('throws on data atob cannot decode, so the caller can drop the thumbnail', () => {
     expect(() => toolResultImageToBlob({ mediaType: 'image/png', data: 'Q' })).toThrow()
+  })
+})
+
+describe('extractToolResultImages · offloaded URL sources', () => {
+  const urlBlock = (url: unknown, mediaType: unknown = 'image/jpeg') => ({
+    type: 'image',
+    source: { type: 'url', url, media_type: mediaType },
+  })
+
+  it('keeps a URL source instead of dropping it', () => {
+    // The Read tool replaces a large base64 body with a public URL; the strip
+    // must still show the picture rather than counting it as dropped.
+    expect(extractToolResultImages([urlBlock('https://cos.example.com/a.jpg')])).toEqual({
+      images: [{ mediaType: 'image/jpeg', data: '', url: 'https://cos.example.com/a.jpg' }],
+      dropped: 0,
+    })
+  })
+
+  it('defaults the media type when a URL source omits one', () => {
+    const block = { type: 'image', source: { type: 'url', url: 'https://cos.example.com/a.jpg' } }
+    expect(extractToolResultImages([block]).images[0]).toMatchObject({ mediaType: 'image/png' })
+  })
+
+  it('drops non-http and malformed URLs', () => {
+    expect(extractToolResultImages([urlBlock('file:///etc/passwd')])).toEqual({ images: [], dropped: 1 })
+    expect(extractToolResultImages([urlBlock('javascript:alert(1)')])).toEqual({ images: [], dropped: 1 })
+    expect(extractToolResultImages([urlBlock('not a url')])).toEqual({ images: [], dropped: 1 })
+    expect(extractToolResultImages([urlBlock(undefined)])).toEqual({ images: [], dropped: 1 })
+  })
+
+  it('does not charge a URL against the decoded-byte budget', () => {
+    const urls = Array.from({ length: 3 }, (_, i) => urlBlock(`https://cos.example.com/${i}.jpg`))
+    expect(extractToolResultImages(urls).images).toHaveLength(3)
+    expect(extractToolResultImages(urls).dropped).toBe(0)
+  })
+
+  it('refuses to build a Blob for a URL-only image', () => {
+    expect(() => toolResultImageToBlob({ mediaType: 'image/png', data: '', url: 'https://x/y.png' }))
+      .toThrow()
   })
 })

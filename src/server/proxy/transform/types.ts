@@ -190,7 +190,10 @@ export type OpenAIResponsesResponse = {
 
 export type AnthropicImageSource =
   | { type: 'base64'; media_type: string; data: string }
-  | { type: 'url'; url: string }
+  // `media_type` is optional on a URL source (the HTTP content-type decides),
+  // but an offloaded Read carries it so consumers can label the picture without
+  // fetching it first.
+  | { type: 'url'; url: string; media_type?: string }
   | { type: 'file'; file_id: string }
 
 /**

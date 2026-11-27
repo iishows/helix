@@ -20,7 +20,12 @@ vi.mock('../../lib/desktopRuntime', () => ({
 // the way a server fault does, so the failure notice shows; a file the server will
 // not serve is answered with its 4xx status instead.
 const fetchServerImageBlobUrl = vi.hoisted(() => vi.fn())
-vi.mock('../../lib/authedImage', () => ({ fetchServerImageBlobUrl }))
+vi.mock('../../lib/authedImage', () => ({
+  fetchServerImageBlobUrl,
+  // Same-origin check used to decide whether the credential fallback applies.
+  // Test images are served by the mocked local server, so it is always local.
+  isLocalServerImageUrl: () => true,
+}))
 
 // Bare names glued to prose are settled against a workspace listing.
 const getWorkspaceTree = vi.hoisted(() => vi.fn())

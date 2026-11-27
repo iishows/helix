@@ -34,8 +34,14 @@ export const TOOL_RESULT_IMAGES_MAX_TOTAL_BYTES = 24 * 1024 * 1024
 
 export type ToolResultImage = {
   mediaType: ToolResultImageMediaType
-  /** Base64 with all whitespace removed. */
+  /** Base64 with all whitespace removed. Empty when `url` is set. */
   data: string
+  /**
+   * Public URL for an image offloaded to object storage. When set, the strip
+   * loads the picture from it instead of decoding a base64 body that the Read
+   * tool deliberately replaced with this URL to keep the transcript small.
+   */
+  url?: string
 }
 
 export type ToolResultImageExtraction = {
@@ -150,6 +156,7 @@ function readImages(content: object): ToolResultImageExtraction {
  * must revoke it.
  */
 export function toolResultImageToBlob(image: ToolResultImage): Blob {
+  if (!image.data) throw new Error('image has no inline data (offloaded to a URL)')
   const binary = atob(image.data)
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index += 1) {
@@ -174,7 +181,17 @@ function isImageBlock(block: unknown): block is Record<string, unknown> {
 function readImageBlock(block: Record<string, unknown>): { image: ToolResultImage; bytes: number } | null {
   const source = block.source
   if (!source || typeof source !== 'object') return null
-  const { type, media_type: rawMediaType, data } = source as Record<string, unknown>
+  const { type, media_type: rawMediaType, data, url } = source as Record<string, unknown>
+
+  // A Read whose body was offloaded stores a URL and an empty base64 body. It
+  // must still render: reject only when neither an inline body nor a URL exists.
+  if (type === 'url') {
+    const mediaType = normalizeMediaType(rawMediaType) ?? 'image/png'
+    if (typeof url !== 'string' || !isHttpUrl(url)) return null
+    // A URL is a link, not decoded bytes: it does not count toward the byte caps,
+    // which exist to bound how much base64 the strip will decode.
+    return { image: { mediaType, data: '', url }, bytes: 0 }
+  }
   if (type !== 'base64' || typeof data !== 'string') return null
 
   const mediaType = normalizeMediaType(rawMediaType)
@@ -186,6 +203,16 @@ function readImageBlock(block: Record<string, unknown>): { image: ToolResultImag
   if (bytes === null || bytes > TOOL_RESULT_IMAGE_MAX_BYTES) return null
 
   return { image: { mediaType, data: base64 }, bytes }
+}
+
+/** Only absolute http(s) URLs are shown; anything else (file:, javascript:) is not. */
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
 }
 
 function normalizeMediaType(value: unknown): ToolResultImageMediaType | null {

@@ -59,7 +59,7 @@ export function projectRemoteProvider(provider: SavedProvider) {
   const publicKeys = [
     'id', 'presetId', 'name', 'authStrategy', 'baseUrl', 'apiFormat', 'runtimeKind', 'models',
     'model1mSupport', 'autoCompactWindow', 'modelContextWindows', 'toolSearchEnabled',
-    'disableExperimentalBetas', 'supportsNestedToolResultMedia', 'notes',
+    'disableExperimentalBetas', 'supportsNestedToolResultMedia', 'mediaOffload', 'notes',
   ] as const
   return {
     ...Object.fromEntries(publicKeys.filter(key => provider[key] !== undefined).map(key => [key, provider[key]])),
