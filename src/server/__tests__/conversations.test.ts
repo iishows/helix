@@ -970,6 +970,48 @@ describe('ConversationService', () => {
     expect(svc.hasSession('session-restart')).toBe(false)
   })
 
+  it('records OOM-shaped crash context when the CLI dies with empty output after a large transcript', () => {
+    const svc = new ConversationService()
+    const proc = { pid: 3 } as any
+    ;(svc as any).sessions.set('session-crash', {
+      proc,
+      outputCallbacks: [],
+      workDir: process.cwd(),
+      permissionMode: 'bypassPermissions',
+      sdkToken: 'token',
+      sdkSocket: null,
+      pendingOutbound: [],
+      stderrLines: [],
+      stdoutLines: [],
+      sdkMessages: [{ type: 'stream_event' }, { type: 'stream_event' }],
+      sdkMessageBytes: 9 * 1024 * 1024,
+      pendingPermissionRequests: new Map(),
+    })
+
+    const ctx = (svc as any).buildCrashContext((svc as any).sessions.get('session-crash'), 255)
+
+    expect(ctx).toMatchObject({
+      exitCode: 255,
+      likelyOomKill: true,
+      sdkMessageCount: 2,
+      stderrLines: 0,
+      stdoutLines: 0,
+      emptyOutputWithLargeTranscript: true,
+    })
+    expect(typeof ctx.serverRssMiB).toBe('number')
+  })
+
+  it('does not flag a memory fingerprint for a clean exit with output', () => {
+    const svc = new ConversationService()
+    const ctx = (svc as any).buildCrashContext({
+      stderrLines: ['boom'],
+      stdoutLines: ['ok'],
+      sdkMessages: [],
+      sdkMessageBytes: 0,
+    }, 0)
+    expect(ctx).toMatchObject({ likelyOomKill: false, emptyOutputWithLargeTranscript: false })
+  })
+
   it('should retain SDK init metadata after recent message trimming', () => {
     const svc = new ConversationService()
 

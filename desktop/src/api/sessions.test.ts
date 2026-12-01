@@ -416,6 +416,27 @@ describe('full session history assembly', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('stops stitching once the byte ceiling is crossed and marks the tail truncated', async () => {
+    // 30MB per page: the first page alone is under the 48MB ceiling, but after one
+    // continuation the running total crosses it, so the loop must stop and keep
+    // the newest pages instead of pulling the whole 90MB history into memory.
+    const bigPage = (id: string, cursor: string | null) =>
+      page(id, cursor, { scannedBytes: 30 * 1024 * 1024 })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response(bigPage('newest', 'older')))
+      .mockResolvedValueOnce(response(bigPage('older', 'oldest')))
+      .mockResolvedValue(response(bigPage('oldest', null)))
+
+    const result = await sessionsApi.getFullHistory('fixture')
+
+    // Stops before pulling the third page: only two fetches (full + one continuation).
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(result.page).toMatchObject({ contentTruncated: true, historyComplete: false })
+    // Keeps the newest pages that were already loaded, not the unread tail.
+    expect(result.messages.map(message => message.id)).toEqual(['older', 'newest'])
+    expect(result.page?.hasMore).toBe(false)
+  })
+
   it('rejects a failed continuation without exposing its successfully loaded tail', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(response(page('new', 'older')))

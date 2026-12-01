@@ -5,6 +5,18 @@ import type { AgentProfile, LocalIndexStatus, SessionListItem, MessageEntry } fr
 import type { PermissionMode } from '../types/settings'
 import type { TraceCallRecord, TraceSession } from '../types/trace'
 
+/**
+ * Hard ceiling for stitching a "full" transcript together in the renderer.
+ * Without a cap, a very large session keeps paging until the entire history is
+ * resident — tens of MB of JSON parsed into tens of thousands of React rows —
+ * which is what drove the renderer to multi-GB RSS and stalled the event loop.
+ * When the cap is hit we keep the newest pages, mark the result truncated, and
+ * stop, rather than pulling the rest. The server budgets each page; this bounds
+ * only how many pages the client will stitch in one go.
+ */
+const HISTORY_FULL_STITCH_MAX_BYTES = 48 * 1024 * 1024
+const HISTORY_FULL_STITCH_MAX_PAGES = 200
+
 export type SessionsResponse = {
   sessions: SessionListItem[]
   total: number
@@ -488,6 +500,13 @@ export const sessionsApi = {
     while (cursor) {
       if (options?.signal?.aborted) throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
       if (seen.has(cursor)) throw new Error('Session history cursor did not advance')
+      // Stop stitching once the accumulated transcript crosses the renderer's
+      // memory ceiling. The newest pages are already loaded; treat the unread
+      // remainder as truncated tail rather than paging the whole history in.
+      if (scannedBytes >= HISTORY_FULL_STITCH_MAX_BYTES || pages.length >= HISTORY_FULL_STITCH_MAX_PAGES) {
+        truncated = true
+        break
+      }
       seen.add(cursor)
       const query: URLSearchParams = new URLSearchParams({ cursor })
       const older: SessionHistoryPage = await api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages?${query}`, options)

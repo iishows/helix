@@ -2124,6 +2124,7 @@ export class ConversationService {
           permissionMode: activeSession.permissionMode,
           capturedOutput: this.buildCapturedProcessOutputDetail(activeSession),
           sdkMessages: this.summarizeSdkMessages(activeSession.sdkMessages),
+          crashContext: this.buildCrashContext(activeSession, code),
         },
       })
       const callbacks = [...activeSession.outputCallbacks]
@@ -2779,6 +2780,37 @@ export class ConversationService {
     return detail
       ? `CLI process exited unexpectedly (code ${exitCode}): ${detail}`
       : `CLI process exited unexpectedly with code ${exitCode}; no CLI stderr/stdout or SDK error payload was captured before exit.`
+  }
+
+  /**
+   * Scale/exit evidence for a crashed CLI, so a bare "exit code N, no output"
+   * event still points at the likely cause. A process that dies with no stderr
+   * after a large transcript is almost always OOM-killed by the OS (SIGKILL,
+   * surfaced as 137/255), and the run bytes + sdk message count make that
+   * legible without reproducing it.
+   */
+  private buildCrashContext(
+    session: SessionProcess | undefined,
+    code: number,
+  ): Record<string, unknown> {
+    if (!session) return { exitCode: code }
+    const sdkMessageBytes = session.sdkMessageBytes ?? 0
+    const stderrLines = session.stderrLines?.length ?? 0
+    const stdoutLines = session.stdoutLines?.length ?? 0
+    return {
+      exitCode: code,
+      // 137 = 128+SIGKILL and 255 are the common OOM-kill signatures here.
+      likelyOomKill: code === 137 || code === 255,
+      sdkMessageCount: session.sdkMessages?.length ?? 0,
+      sdkMessageBytes,
+      stderrLines,
+      stdoutLines,
+      // An empty output + sizeable transcript is the OOM fingerprint: the child
+      // had grown large, then died before it could flush anything.
+      emptyOutputWithLargeTranscript:
+        stderrLines === 0 && stdoutLines === 0 && sdkMessageBytes > 8 * 1024 * 1024,
+      serverRssMiB: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    }
   }
 
   private buildCapturedProcessOutputDetail(
