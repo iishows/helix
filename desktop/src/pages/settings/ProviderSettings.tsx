@@ -772,6 +772,15 @@ function getPresetAutoCompactWindow(preset: ProviderPreset): string {
   return preset.defaultEnv?.[AUTO_COMPACT_WINDOW_ENV_KEY] ?? ''
 }
 
+// Empty input means "auto" (undefined): the server then picks a conservative
+// cap for third-party relays and the official limit for first-party.
+function parseMaxImagesInput(value: string): number | undefined {
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
 function getPresetAuthStrategy(preset: ProviderPreset): ProviderAuthStrategy {
   return preset.authStrategy ?? DEFAULT_PROVIDER_AUTH_STRATEGY
 }
@@ -1255,6 +1264,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
       ? String(provider.autoCompactWindow)
       : getPresetAutoCompactWindow(initialPreset),
   )
+  const [maxImagesPerRequest, setMaxImagesPerRequest] = useState(
+    provider?.maxImagesPerRequest !== undefined
+      ? String(provider.maxImagesPerRequest)
+      : '',
+  )
   const [toolSearchEnabled, setToolSearchEnabled] = useState(provider?.toolSearchEnabled ?? false)
   const [toolSearchConfirmOpen, setToolSearchConfirmOpen] = useState(false)
   const [disableExperimentalBetas, setDisableExperimentalBetas] = useState(provider?.disableExperimentalBetas ?? false)
@@ -1295,6 +1309,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
     model1mSupport,
     modelContextInputs,
     autoCompactWindow,
+    maxImagesPerRequest,
     toolSearchEnabled,
     disableExperimentalBetas,
     supportsNestedToolResultMedia,
@@ -1430,7 +1445,9 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
   const modelContextWindowErrorSlots = MODEL_SLOTS.filter((slot) => getModelContextWindowErrorKey(modelContextInputs[slot]))
   const compatibilityInvalid = invalidCompatibilityNumber(compatibility.maxOutputTokens)
     || (apiFormat !== 'anthropic' && invalidCompatibilityNumber(compatibility.outputTokenLimit))
-  const canSubmit = !compatibilityInvalid && name.trim() && baseUrl.trim() && (mode === 'edit' || !requiresApiKey || apiKey.trim()) && models.main.trim() && (!imageGeneration.enabled || imageGeneration.model.trim()) && !settingsJsonError && !autoCompactWindowErrorKey && modelContextWindowErrorSlots.length === 0
+  // Non-empty but not a positive integer -> invalid; empty means "auto".
+  const maxImagesInvalid = maxImagesPerRequest.trim() !== '' && parseMaxImagesInput(maxImagesPerRequest) === undefined
+  const canSubmit = !compatibilityInvalid && name.trim() && baseUrl.trim() && (mode === 'edit' || !requiresApiKey || apiKey.trim()) && models.main.trim() && (!imageGeneration.enabled || imageGeneration.model.trim()) && !settingsJsonError && !autoCompactWindowErrorKey && !maxImagesInvalid && modelContextWindowErrorSlots.length === 0
   const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl)
   const isPresetDefaultEndpoint = normalizedBaseUrl === normalizeProviderBaseUrl(selectedPreset.baseUrl)
   const apiKeyUrl = isPresetDefaultEndpoint ? selectedPreset.apiKeyUrl?.trim() : undefined
@@ -1759,6 +1776,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
     const normalizedModels = normalizeModelMapping(models)
     const parsedAutoCompactWindow = parseAutoCompactWindowInput(autoCompactWindow)
     const parsedModelContextWindows = buildModelContextWindows(models, modelContextInputs)
+    const parsedMaxImages = parseMaxImagesInput(maxImagesPerRequest)
     const storedModel1mSupport = hasAnyModel1mSupport(model1mSupport)
       ? model1mSupport
       : undefined
@@ -1805,6 +1823,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
           models: normalizedModels,
           ...(storedModel1mSupport !== undefined && { model1mSupport: storedModel1mSupport }),
           ...(parsedAutoCompactWindow !== undefined && { autoCompactWindow: parsedAutoCompactWindow }),
+          ...(parsedMaxImages !== undefined && { maxImagesPerRequest: parsedMaxImages }),
           ...(Object.keys(parsedModelContextWindows).length > 0 && { modelContextWindows: parsedModelContextWindows }),
           toolSearchEnabled,
           ...(disableExperimentalBetas && { disableExperimentalBetas }),
@@ -1823,6 +1842,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
           models: normalizedModels,
           model1mSupport: storedModel1mSupport ?? null,
           autoCompactWindow: parsedAutoCompactWindow ?? null,
+          maxImagesPerRequest: parsedMaxImages ?? null,
           modelContextWindows: Object.keys(parsedModelContextWindows).length > 0
             ? parsedModelContextWindows
             : null,
@@ -2241,6 +2261,28 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, browserMode
               </Button>
             }
           />
+        </div>
+
+        {/* Per-request image cap. Empty = auto (relays default to a conservative
+            cap; the official API keeps its own). Prevents the confusing upstream
+            "Image count … exceeds limit" 400 by stripping client-side. */}
+        <div className="flex flex-col gap-1">
+          <Input
+            label={t('settings.providers.maxImagesPerRequest')}
+            value={maxImagesPerRequest}
+            onChange={(e) => setMaxImagesPerRequest(e.target.value)}
+            placeholder={t('settings.providers.maxImagesPerRequestPlaceholder')}
+            inputMode="numeric"
+          />
+          {maxImagesInvalid ? (
+            <p className="text-[11px] text-[var(--color-error)] mt-1">
+              {t('settings.providers.maxImagesPerRequestError')}
+            </p>
+          ) : (
+            <p className="text-[11px] text-[var(--color-text-tertiary)] mt-1">
+              {t('settings.providers.maxImagesPerRequestDesc')}
+            </p>
+          )}
         </div>
 
         <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)]">

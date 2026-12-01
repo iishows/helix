@@ -36,3 +36,23 @@ export function getConfiguredProviderOutputBudget(env: NodeJS.ProcessEnv = proce
   const value = Number(raw)
   return Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
+
+/**
+ * Per-request media item cap for the active provider. Precedence:
+ *   1. Explicit per-provider `maxImagesPerRequest` (CLAUDE_CODE_PROVIDER_MAX_IMAGES_PER_REQUEST)
+ *   2. Third-party / relay provider (custom base URL) -> DEFAULT_PROVIDER_MAX_IMAGES
+ *   3. Official first-party API -> API_MAX_MEDIA_PER_REQUEST
+ * Resolves what `stripExcessMediaItems` should use before sending, so a relay's
+ * smaller cap is enforced client-side instead of failing with a confusing 400.
+ */
+export function getConfiguredProviderMaxImages(
+  env: NodeJS.ProcessEnv = process.env,
+  provider: { isThirdParty: boolean; officialMediaLimit: number; thirdPartyDefault: number },
+): number {
+  const raw = env.CLAUDE_CODE_PROVIDER_MAX_IMAGES_PER_REQUEST
+  if (raw && /^\d+$/.test(raw)) {
+    const value = Number(raw)
+    if (Number.isSafeInteger(value) && value > 0) return value
+  }
+  return provider.isThirdParty ? provider.thirdPartyDefault : provider.officialMediaLimit
+}

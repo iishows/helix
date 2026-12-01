@@ -8,7 +8,9 @@ import {
   getRetryableAPIErrorDiagnostics,
   getPromptTooLongTokenGap,
   getImageUnsupportedErrorMessage,
+  getImageCountExceededErrorMessage,
   isContextOverflowErrorText,
+  isImageCountExceededError,
   isUnsupportedImageInputErrorMessage,
   measureRequestPayload,
   PROMPT_TOO_LONG_ERROR_MESSAGE,
@@ -144,6 +146,97 @@ describe('image unsupported API errors', () => {
     })
 
     expect(msg.businessErrorCode).toBeUndefined()
+  })
+})
+
+describe('image count exceeded API errors', () => {
+  const userWithImages = {
+    type: 'user' as const,
+    message: {
+      role: 'user' as const,
+      content: [
+        { type: 'text', text: 'look at these' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'BBBB' } },
+      ],
+    },
+  }
+
+  test('classifies "Image count N exceeds limit M" as count-exceeded, not unsupported', () => {
+    const message = 'Image count 6 exceeds limit 4 per request.'
+    const error = new APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message } },
+      message,
+      undefined,
+    )
+
+    // Must not be mistaken for a text-only model, and must not be taken by the
+    // size/dimension classifiers earlier in the chain.
+    expect(isUnsupportedImageInputErrorMessage(message)).toBe(false)
+    expect(isImageCountExceededError(message)).toBe(true)
+
+    const msg = getAssistantMessageFromError(error, 'doitx-3.0-flash', {
+      messagesForAPI: [userWithImages] as never,
+    })
+
+    expect(msg.isApiErrorMessage).toBe(true)
+    expect(msg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_COUNT_EXCEEDED)
+    // Raw upstream detail is preserved so the UI can show it under the hint.
+    expect(msg.errorDetails).toBe(message)
+    expect(msg.sourceModel).toBe('doitx-3.0-flash')
+    // The hint names the parsed cap so the user knows the target batch size.
+    expect(msg.message.content[0]).toMatchObject({
+      type: 'text',
+      text: getImageCountExceededErrorMessage(4),
+    })
+  })
+
+  test('recognizes count-exceeded wording without a number and still avoids IMAGE_UNSUPPORTED', () => {
+    for (const message of [
+      'You sent too many images; please retry with fewer.',
+      'Number of images exceeds the allowed maximum.',
+    ]) {
+      const error = new APIError(
+        422,
+        { type: 'error', error: { type: 'invalid_request_error', message } },
+        message,
+        undefined,
+      )
+      const msg = getAssistantMessageFromError(error, 'relay-model', {
+        messagesForAPI: [userWithImages] as never,
+      })
+      expect(msg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_COUNT_EXCEEDED)
+      expect(msg.errorDetails).toBe(message)
+    }
+  })
+
+  test('does not misclassify a genuine unsupported-image rejection or a size error', () => {
+    // Unsupported-model: must still map to IMAGE_UNSUPPORTED.
+    const unsupported = new APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message: 'This model does not support image blocks' } },
+      'This model does not support image blocks',
+      undefined,
+    )
+    const unsupportedMsg = getAssistantMessageFromError(unsupported, 'text-only', {
+      messagesForAPI: [userWithImages] as never,
+    })
+    expect(unsupportedMsg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_UNSUPPORTED)
+
+    // Size error: must stay IMAGE_TOO_LARGE and not be read as a count error.
+    const sizeMessage = 'image exceeds 5 MB maximum: 5316852 bytes > 5242880 bytes'
+    expect(isImageCountExceededError(sizeMessage)).toBe(false)
+    const sizeError = new APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message: sizeMessage } },
+      sizeMessage,
+      undefined,
+    )
+    const sizeMsg = getAssistantMessageFromError(sizeError, 'vision-model', {
+      messagesForAPI: [userWithImages] as never,
+    })
+    expect(sizeMsg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_TOO_LARGE)
   })
 })
 

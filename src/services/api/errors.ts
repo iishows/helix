@@ -279,6 +279,56 @@ export function getImageUnsupportedErrorMessage(): string {
     ? 'This model does not support images. Continue with text, or switch to a vision-capable model and send the image again.'
     : 'This model does not support images. Double press esc to go back, switch to a vision-capable model, or continue with text.'
 }
+
+/**
+ * Guidance for a request rejected because it carried more images than the
+ * endpoint allows per request (e.g. "Image count 6 exceeds limit 4"). This is a
+ * per-request cap the user crossed, not a model lacking vision — keep the two
+ * apart so the fix ("send in smaller batches") is the right one.
+ */
+export function getImageCountExceededErrorMessage(limit?: number): string {
+  const cap = limit !== undefined ? `at most ${limit}` : 'only a limited number of'
+  const lead = `Too many images in one request: this endpoint accepts ${cap} per request.`
+  return getIsNonInteractiveSession()
+    ? `${lead} Send the images in smaller batches.`
+    : `${lead} Double press esc to go back and send the images in smaller batches.`
+}
+
+/**
+ * Parse the per-request image cap out of an upstream count-exceeded message,
+ * e.g. "Image count 6 exceeds limit 4 per request." -> 4. Returns undefined
+ * when the provider's wording names no number.
+ */
+function parseImageCountLimit(raw: string): number | undefined {
+  const match =
+    raw.match(/image count\s+\d+\s+exceeds?\s+(?:the\s+)?(?:limit|maximum)\s+(?:of\s+)?(\d+)/i) ??
+    raw.match(/\bexceeds?\s+(?:the\s+)?limit\s+of\s+(\d+)\s+images?\b/i) ??
+    raw.match(/\b(?:at most|maximum of|limit of)\s+(\d+)\s+images?\b/i)
+  if (!match) return undefined
+  const limit = Number(match[1])
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined
+}
+
+/**
+ * Whether an upstream error says the request carried too many images for one
+ * call. Distinct from isUnsupportedImageInputErrorMessage (text-only model) and
+ * from the size/dimension classifiers: a count failure means the model does
+ * support images, just not that many at once. Mirrors the
+ * IMAGE_CONTENT_PROBLEM exclusion in server/proxy/openaiChatImageSupport.ts.
+ */
+export function isImageCountExceededError(raw: string): boolean {
+  if (parseImageCountLimit(raw) !== undefined) return true
+  const lower = raw.toLowerCase()
+  if (!lower.includes('image')) return false
+  // Size/dimension rejections are handled by their own branches above.
+  if (isMediaSizeError(raw)) return false
+  return (
+    /\btoo many images\b/.test(lower) ||
+    /\bnumber of images\b/.test(lower) ||
+    /\bmaximum (?:number of )?images\b/.test(lower) ||
+    /\bimages? (?:count )?(?:exceeds?|limit|limited)\b/.test(lower)
+  )
+}
 // A 413 body can be a whole HTML page; keep enough to identify the server
 // (e.g. "nginx/1.18.0") without bloating the transcript.
 const REQUEST_TOO_LARGE_DETAIL_CHARS = 500
@@ -859,6 +909,26 @@ export function getAssistantMessageFromError(
     })
   }
 
+  // Per-request image COUNT exceeded (e.g. "Image count 6 exceeds limit 4").
+  // This must run before the catch-all at the bottom, which otherwise maps any
+  // image-carrying 400/422 to IMAGE_UNSUPPORTED and tells the user the model
+  // can't see images at all — wrong, and it hides the real "send fewer" fix.
+  // Not added to BUSINESS_ERROR_MEDIA_BLOCK_TYPES: the user wants these images,
+  // so we surface guidance instead of silently stripping the turn's images.
+  if (
+    error instanceof APIError &&
+    (error.status === 400 || error.status === 422) &&
+    isImageCountExceededError(error.message)
+  ) {
+    return createAssistantAPIErrorMessage({
+      content: getImageCountExceededErrorMessage(parseImageCountLimit(error.message)),
+      error: 'invalid_request',
+      errorDetails: getAPIErrorDetail(error),
+      businessErrorCode: BUSINESS_ERROR_CODES.IMAGE_COUNT_EXCEEDED,
+      sourceModel: model,
+    })
+  }
+
   // Server rejected the afk-mode beta header (plan does not include auto
   // mode). AFK_MODE_BETA_HEADER is '' in non-TRANSCRIPT_CLASSIFIER builds,
   // so the truthy guard keeps this inert there.
@@ -1328,6 +1398,15 @@ export function classifyAPIError(error: unknown): string {
     error.message.includes('many-image')
   ) {
     return 'image_too_large'
+  }
+
+  // Per-request image count exceeded (distinct from size / unsupported-model)
+  if (
+    error instanceof APIError &&
+    (error.status === 400 || error.status === 422) &&
+    isImageCountExceededError(error.message)
+  ) {
+    return 'image_count_exceeded'
   }
 
   // Tool use errors (400)

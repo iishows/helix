@@ -7,7 +7,7 @@ import {
 } from '../../shared/modelReasoning.js'
 import type { ModelApiFormatRule } from '../../shared/modelApiFormats.js'
 import { MODEL_CONTEXT_WINDOWS_ENV_KEY } from '../../utils/model/modelContextWindows.js'
-import { PROVIDER_MAX_OUTPUT_TOKENS_ENV_KEY } from '../../utils/managedEnvConstants.js'
+import { PROVIDER_MAX_OUTPUT_TOKENS_ENV_KEY, PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY } from '../../utils/managedEnvConstants.js'
 import {
   IMAGE_GENERATION_API_KEY_ENV_KEY,
   IMAGE_GENERATION_BASE_URL_ENV_KEY,
@@ -104,6 +104,7 @@ export const MANAGED_PROVIDER_ENV_KEYS = [
   ATTRIBUTION_HEADER_ENV_KEY,
   MODEL_CONTEXT_WINDOWS_ENV_KEY,
   PROVIDER_MAX_OUTPUT_TOKENS_ENV_KEY,
+  PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY,
   OPENAI_OAUTH_PROVIDER_ENV_KEY,
   OPENAI_CODEX_OAUTH_FILE_ENV_KEY,
   GROK_OAUTH_PROVIDER_ENV_KEY,
@@ -614,12 +615,16 @@ export function buildProviderManagedEnv(
   const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
   const providerCapabilityEnv = getProviderCapabilityEnv(provider, models)
   const maxOutputTokens = provider.requestCompatibility?.maxOutputTokens
+  const maxImagesPerRequest = provider.maxImagesPerRequest
 
   return {
     ...providerCapabilityEnv,
     ...omitAuthEnv(presetDefaultEnv),
     ...(typeof maxOutputTokens === 'number' && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 && {
       [PROVIDER_MAX_OUTPUT_TOKENS_ENV_KEY]: String(maxOutputTokens),
+    }),
+    ...(typeof maxImagesPerRequest === 'number' && Number.isSafeInteger(maxImagesPerRequest) && maxImagesPerRequest > 0 && {
+      [PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY]: String(maxImagesPerRequest),
     }),
     ...(provider.autoCompactWindow !== undefined && {
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(provider.autoCompactWindow),

@@ -8603,6 +8603,34 @@ describe('MessageList nested tool calls', () => {
     expect(screen.getByText(raw)).toBeTruthy()
   })
 
+  it('shows the image-count hint with the upstream cap detail, not "unsupported images"', () => {
+    useSettingsStore.setState({ locale: 'zh' })
+    const raw = 'Image count 6 exceeds limit 4 per request.'
+    useChatStore.setState({
+      sessions: {
+        [ACTIVE_TAB]: makeSessionState({
+          messages: [
+            {
+              id: 'error-1',
+              type: 'error',
+              code: 'invalid_request',
+              businessErrorCode: 'image_count_exceeded',
+              message: raw,
+              timestamp: 1,
+            },
+          ],
+        }),
+      },
+    })
+
+    render(<MessageList />)
+
+    // Translated hint (says "too many images", not "model does not support images").
+    expect(screen.getByText(/一条消息里图片太多了/)).toBeTruthy()
+    // The exact upstream cap stays visible so the user sees the number.
+    expect(screen.getByText(raw)).toBeTruthy()
+  })
+
   it('explains why auto-compact stopped instead of showing the English CLI text (#1544)', () => {
     useSettingsStore.setState({ locale: 'zh' })
     const raw =

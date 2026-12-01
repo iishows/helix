@@ -85,6 +85,13 @@ export const Model1mSupportSchema = z.object({
 })
 
 export const AutoCompactWindowSchema = z.number().int().min(16000).max(10000000)
+/**
+ * Optional per-request cap on images+documents for this provider. Missing means
+ * "decide by provider kind": third-party relays default to a conservative cap,
+ * the official API keeps its own limit. Strips oldest media client-side to stay
+ * under it, avoiding the relay's confusing "Image count … exceeds limit" 400.
+ */
+export const MaxImagesPerRequestSchema = z.number().int().positive().max(1000)
 export const ModelContextWindowsSchema = z.record(
   z.string().min(1),
   z.number().int().min(16000).max(10000000),
@@ -136,6 +143,7 @@ export const SavedProviderSchema = z.object({
   model1mSupport: Model1mSupportSchema.optional(),
   autoCompactWindow: AutoCompactWindowSchema.optional(),
   modelContextWindows: ModelContextWindowsSchema.optional(),
+  maxImagesPerRequest: MaxImagesPerRequestSchema.optional(),
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
   disableExperimentalBetas: DisableExperimentalBetasSchema.optional(),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),
@@ -165,6 +173,7 @@ export const CreateProviderSchema = z.object({
   model1mSupport: Model1mSupportSchema.optional(),
   autoCompactWindow: AutoCompactWindowSchema.optional(),
   modelContextWindows: ModelContextWindowsSchema.optional(),
+  maxImagesPerRequest: MaxImagesPerRequestSchema.optional(),
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
   disableExperimentalBetas: DisableExperimentalBetasSchema.optional(),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),
@@ -185,6 +194,7 @@ export const UpdateProviderSchema = z.object({
   model1mSupport: Model1mSupportSchema.nullable().optional(),
   autoCompactWindow: AutoCompactWindowSchema.nullable().optional(),
   modelContextWindows: ModelContextWindowsSchema.nullable().optional(),
+  maxImagesPerRequest: MaxImagesPerRequestSchema.nullable().optional(),
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
   disableExperimentalBetas: DisableExperimentalBetasSchema.optional(),
   supportsNestedToolResultMedia: SupportsNestedToolResultMediaSchema.optional(),

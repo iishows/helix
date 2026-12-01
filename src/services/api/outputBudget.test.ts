@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { getConfiguredProviderOutputBudget, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
+import { getConfiguredProviderOutputBudget, getConfiguredProviderMaxImages, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
 
 test('only the local protocol proxy receives budget provenance headers', () => {
   const body = markOutputBudgetSource({ max_tokens: 32000 }, 'default')
@@ -29,4 +29,18 @@ test('provider budgets accept only positive safe integers on any base URL', () =
     expect(getConfiguredProviderOutputBudget({ ...base, CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: value })).toBeUndefined()
   }
   expect(getConfiguredProviderOutputBudget({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com', CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '131072' })).toBe(131072)
+})
+
+test('provider image cap prefers the explicit setting, then falls back by provider kind', () => {
+  const ctx = { isThirdParty: true, officialMediaLimit: 100, thirdPartyDefault: 4 }
+  // Explicit setting wins for both kinds.
+  expect(getConfiguredProviderMaxImages({ CLAUDE_CODE_PROVIDER_MAX_IMAGES_PER_REQUEST: '6' }, ctx)).toBe(6)
+  expect(getConfiguredProviderMaxImages({ CLAUDE_CODE_PROVIDER_MAX_IMAGES_PER_REQUEST: '6' }, { ...ctx, isThirdParty: false })).toBe(6)
+  // No explicit setting: relays get the conservative default, official keeps its own limit.
+  expect(getConfiguredProviderMaxImages({}, ctx)).toBe(4)
+  expect(getConfiguredProviderMaxImages({}, { ...ctx, isThirdParty: false })).toBe(100)
+  // Invalid values are ignored and fall back to the provider-kind default.
+  for (const value of ['0', '-1', 'NaN', '1.5', '123bad', '']) {
+    expect(getConfiguredProviderMaxImages({ CLAUDE_CODE_PROVIDER_MAX_IMAGES_PER_REQUEST: value }, ctx)).toBe(4)
+  }
 })

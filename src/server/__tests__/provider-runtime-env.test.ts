@@ -5,11 +5,13 @@ import * as path from 'path'
 
 import {
   activeProviderNeedsProxy,
+  buildProviderManagedEnv,
   getManagedEnvKeys,
   mergeActiveProviderManagedEnv,
   readActiveProviderManagedEnv,
 } from '../services/providerRuntimeEnv.js'
-import { PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION } from '../types/provider.js'
+import { PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION, type SavedProvider } from '../types/provider.js'
+import { PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY } from '../../utils/managedEnvConstants.js'
 import { get3PModelCapabilityOverride } from '../../utils/model/modelSupportOverrides.js'
 
 let tmpDir: string
@@ -727,6 +729,27 @@ describe('providerRuntimeEnv', () => {
       'anthropic/claude-sonnet-4.6': 1000000,
       'anthropic/claude-opus-4.7': 1000000,
     })
+  })
+
+  test('emits the per-request image cap only when the provider sets it', () => {
+    const base = {
+      id: 'p1',
+      presetId: 'custom',
+      name: 'Relay',
+      apiKey: 'sk',
+      baseUrl: 'https://relay.example.test',
+      apiFormat: 'anthropic' as const,
+      models: { main: 'm', haiku: 'm', sonnet: 'm', opus: 'm' },
+    }
+    const withCap = buildProviderManagedEnv({ ...base, maxImagesPerRequest: 4 } as SavedProvider)
+    expect(withCap[PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY]).toBe('4')
+
+    const withoutCap = buildProviderManagedEnv(base as SavedProvider)
+    expect(withoutCap[PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY]).toBeUndefined()
+
+    // Out-of-range values fall through to the guarded spread (no emission).
+    const invalid = buildProviderManagedEnv({ ...base, maxImagesPerRequest: 0 } as SavedProvider)
+    expect(invalid[PROVIDER_MAX_IMAGES_PER_REQUEST_ENV_KEY]).toBeUndefined()
   })
 })
 

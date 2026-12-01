@@ -163,6 +163,9 @@ type SelectionPointer = {
 // translated explanation (e.g. what the stream received before it was cut).
 const BUSINESS_ERRORS_WITH_RAW_DETAIL: ReadonlySet<string> = new Set([
   'upstream_stream_interrupted',
+  // The upstream names the exact cap ("Image count 6 exceeds limit 4 per
+  // request"); show it under the translated hint so the user sees the number.
+  'image_count_exceeded',
 ])
 
 const CHAT_SELECTION_MENU_OFFSET = 10

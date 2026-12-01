@@ -1,4 +1,4 @@
-﻿import { getConfiguredProviderOutputBudget, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
+﻿import { getConfiguredProviderOutputBudget, getConfiguredProviderMaxImages, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
 import { OpenAICodexTurnState } from '../openaiAuth/turnState.js';
 import type {
   BetaContentBlock,
@@ -24,6 +24,7 @@ import type { Stream } from "@anthropic-ai/sdk/streaming.mjs";
 import { randomUUID } from "crypto";
 import {
   getAPIProvider,
+  hasAnthropicCompatibleThirdPartyConfig,
   isFirstPartyAnthropicBaseUrl,
 } from "src/utils/model/providers.js";
 import {
@@ -208,7 +209,7 @@ import {
   isDeferredToolsDeltaEnabled,
   isToolSearchEnabled,
 } from "src/utils/toolSearch.js";
-import { API_MAX_MEDIA_PER_REQUEST } from "../../constants/apiLimits.js";
+import { API_MAX_MEDIA_PER_REQUEST, DEFAULT_PROVIDER_MAX_IMAGES } from "../../constants/apiLimits.js";
 import { ADVISOR_BETA_HEADER } from "../../constants/betas.js";
 import {
   formatDeferredToolLine,
@@ -1477,12 +1478,19 @@ async function* queryModel(
   }
 
   // Strip excess media items before making the API call.
-  // The API rejects requests with >100 media items but returns a confusing error.
-  // Rather than erroring (which is hard to recover from in Cowork/CCD), we
-  // silently drop the oldest media items to stay within the limit.
+  // The API rejects requests with too many media items but returns a confusing
+  // error. Rather than erroring (which is hard to recover from in Cowork/CCD),
+  // silently drop the oldest media items to stay within the limit. Third-party
+  // relays often cap far below the official 100 (e.g. "limit 4 per request"),
+  // so the cap is resolved per provider — explicit setting first, then a
+  // conservative default for relays, then the official limit.
   messagesForAPI = stripExcessMediaItems(
     messagesForAPI,
-    API_MAX_MEDIA_PER_REQUEST,
+    getConfiguredProviderMaxImages(process.env, {
+      isThirdParty: hasAnthropicCompatibleThirdPartyConfig(),
+      officialMediaLimit: API_MAX_MEDIA_PER_REQUEST,
+      thirdPartyDefault: DEFAULT_PROVIDER_MAX_IMAGES,
+    }),
   );
 
   // Instrumentation: Track message count after normalization

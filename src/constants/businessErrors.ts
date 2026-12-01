@@ -4,6 +4,7 @@ export const BUSINESS_ERROR_CODES = {
   PDF_INVALID: 'pdf_invalid',
   IMAGE_TOO_LARGE: 'image_too_large',
   IMAGE_UNSUPPORTED: 'image_unsupported',
+  IMAGE_COUNT_EXCEEDED: 'image_count_exceeded',
   REQUEST_TOO_LARGE: 'request_too_large',
   PROMPT_TOO_LONG: 'prompt_too_long',
   AUTO_MODE_UNAVAILABLE: 'auto_mode_unavailable',
@@ -17,6 +18,9 @@ export type BusinessErrorCode =
 // Block types to strip from the single turn a rejection followed.
 // REQUEST_TOO_LARGE is deliberately absent: a byte limit says nothing about
 // which block was at fault, so normalizeMessagesForAPI resolves it history-wide.
+// IMAGE_COUNT_EXCEEDED is also absent on purpose: the user deliberately sent
+// images and only exceeded a per-request count, so silently stripping the whole
+// turn's images would destroy their intent — they should reduce and resend.
 export const BUSINESS_ERROR_MEDIA_BLOCK_TYPES: Partial<
   Record<BusinessErrorCode, readonly ('document' | 'image')[]>
 > = {

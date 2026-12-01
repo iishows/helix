@@ -92,3 +92,13 @@ export const PDF_AT_MENTION_INLINE_THRESHOLD = 10
  * We validate client-side to provide a clear error message.
  */
 export const API_MAX_MEDIA_PER_REQUEST = 100
+
+/**
+ * Conservative default cap on images per request for third-party / relay
+ * providers (Anthropic-compatible endpoints with a custom base URL). Many
+ * relays reject with "Image count N exceeds limit 4 per request"; 4 is a safe
+ * floor so a request is stripped client-side instead of failing upstream.
+ * The official first-party API is unaffected and keeps API_MAX_MEDIA_PER_REQUEST.
+ * A per-provider `maxImagesPerRequest` overrides this when set.
+ */
+export const DEFAULT_PROVIDER_MAX_IMAGES = 4
