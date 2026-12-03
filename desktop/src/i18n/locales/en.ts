@@ -3900,6 +3900,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'businessError.image_too_large': 'The image is too large for the selected model. Resize it or send a smaller image.',
   'businessError.image_unsupported': 'This model does not support images. Continue with text, or switch to a vision-capable model and send the image again.',
   'businessError.image_count_exceeded': 'Too many images in one request. This provider caps the number of images per message; send them in smaller batches.',
+  'businessError.image_fetch_failed': 'The provider could not download an image from its link (it may be private, expired, blocked, or unreachable). Attach the image as a local file or use a public URL, then retry.',
   'businessError.request_too_large': 'The request is too large for your provider or relay. Earlier images and documents are removed automatically on your next message; if it still fails, compact the conversation or start a new session.',
   'businessError.prompt_too_long': 'The prompt is too long for the selected model. Compact the conversation or retry with less context.',
   'businessError.autocompact_thrashing': 'Auto-compact stopped: after 3 compactions in a row, most of the context was still in use and it filled up again within 3 turns. The fixed context (tools, MCP servers, skills, CLAUDE.md) is too big for this context window. Turn off unused MCP servers or skills, shorten CLAUDE.md, switch to a model with a larger context window, or start a new conversation.',

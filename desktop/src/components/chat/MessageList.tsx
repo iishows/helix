@@ -166,6 +166,9 @@ const BUSINESS_ERRORS_WITH_RAW_DETAIL: ReadonlySet<string> = new Set([
   // The upstream names the exact cap ("Image count 6 exceeds limit 4 per
   // request"); show it under the translated hint so the user sees the number.
   'image_count_exceeded',
+  // Upstream names the fetch failure ("Failed to download image: ... 403");
+  // surface it so the user can tell a bad link from a rejected model.
+  'image_fetch_failed',
 ])
 
 const CHAT_SELECTION_MENU_OFFSET = 10

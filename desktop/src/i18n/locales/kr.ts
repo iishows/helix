@@ -3904,6 +3904,7 @@ export const kr: Record<TranslationKey, string> = {
   'businessError.image_too_large': '이미지가 선택한 모델에 비해 너무 큽니다. 크기를 조정하거나 더 작은 이미지를 보내세요.',
   'businessError.image_unsupported': '이 모델은 이미지를 지원하지 않습니다. 텍스트로 계속하거나, 비전 지원 모델로 전환하여 이미지를 다시 보내세요.',
   'businessError.image_count_exceeded': '한 번의 요청에 이미지가 너무 많습니다. 이 공급자는 메시지당 이미지 수를 제한합니다. 여러 메시지로 나누어 보내세요.',
+  'businessError.image_fetch_failed': '공급자가 이미지 링크에서 이미지를 다운로드하지 못했습니다(비공개·만료·차단·접근 불가일 수 있음). 이미지를 로컬 파일로 첨부하거나 공개 URL을 사용한 후 다시 시도하세요.',
   'businessError.request_too_large': '요청이 공급자 또는 중계 서버가 허용하는 크기를 초과했습니다. 다음 메시지에서 이전 이미지와 문서가 자동으로 제거됩니다. 그래도 실패하면 대화를 압축하거나 새 세션을 시작하세요.',
   'businessError.prompt_too_long': '프롬프트가 선택한 모델에 비해 너무 깁니다. 대화를 압축하거나 컨텍스트를 줄여 다시 시도하세요.',
   'businessError.autocompact_thrashing': '자동 압축을 중단했습니다: 3번 연속으로 압축 후에도 컨텍스트 대부분이 사용 중이었고 3턴 안에 다시 가득 찼습니다. 고정 컨텍스트(도구, MCP 서버, 스킬, CLAUDE.md)가 현재 컨텍스트 창에 비해 너무 큽니다. 사용하지 않는 MCP 서버나 스킬을 끄거나, CLAUDE.md를 줄이거나, 컨텍스트 창이 더 큰 모델로 바꾸거나, 새 대화를 시작하세요.',

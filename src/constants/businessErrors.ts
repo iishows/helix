@@ -5,6 +5,7 @@ export const BUSINESS_ERROR_CODES = {
   IMAGE_TOO_LARGE: 'image_too_large',
   IMAGE_UNSUPPORTED: 'image_unsupported',
   IMAGE_COUNT_EXCEEDED: 'image_count_exceeded',
+  IMAGE_FETCH_FAILED: 'image_fetch_failed',
   REQUEST_TOO_LARGE: 'request_too_large',
   PROMPT_TOO_LONG: 'prompt_too_long',
   AUTO_MODE_UNAVAILABLE: 'auto_mode_unavailable',
@@ -29,6 +30,9 @@ export const BUSINESS_ERROR_MEDIA_BLOCK_TYPES: Partial<
   [BUSINESS_ERROR_CODES.PDF_INVALID]: ['document'],
   [BUSINESS_ERROR_CODES.IMAGE_TOO_LARGE]: ['image'],
   [BUSINESS_ERROR_CODES.IMAGE_UNSUPPORTED]: ['image'],
+  // The upstream could not fetch a referenced image URL (e.g. 403/404). The same
+  // link will keep failing every turn, so strip it like an unsupported image.
+  [BUSINESS_ERROR_CODES.IMAGE_FETCH_FAILED]: ['image'],
 }
 
 /**

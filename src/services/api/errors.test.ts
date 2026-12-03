@@ -9,8 +9,10 @@ import {
   getPromptTooLongTokenGap,
   getImageUnsupportedErrorMessage,
   getImageCountExceededErrorMessage,
+  getImageFetchFailedErrorMessage,
   isContextOverflowErrorText,
   isImageCountExceededError,
+  isImageFetchFailedError,
   isUnsupportedImageInputErrorMessage,
   measureRequestPayload,
   PROMPT_TOO_LONG_ERROR_MESSAGE,
@@ -237,6 +239,52 @@ describe('image count exceeded API errors', () => {
       messagesForAPI: [userWithImages] as never,
     })
     expect(sizeMsg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_TOO_LARGE)
+  })
+})
+
+describe('image URL fetch failures', () => {
+  const userWithImages = {
+    type: 'user' as const,
+    message: {
+      role: 'user' as const,
+      content: [
+        { type: 'text', text: 'use this design' },
+        { type: 'image', source: { type: 'url', url: 'https://example.test/private.png' } },
+      ],
+    },
+  }
+
+  test('classifies an upstream image download failure, not unsupported-images', () => {
+    const message =
+      'Provider API error: Failed to download image: source returned status code: 403. Check source permissions, URL validity and availability, then retry.'
+    const error = new APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message } },
+      message,
+      undefined,
+    )
+
+    // Must not be read as text-only model, count, or size.
+    expect(isUnsupportedImageInputErrorMessage(message)).toBe(false)
+    expect(isImageCountExceededError(message)).toBe(false)
+    expect(isImageFetchFailedError(message)).toBe(true)
+
+    const msg = getAssistantMessageFromError(error, 'doitx-3.0-pro', {
+      messagesForAPI: [userWithImages] as never,
+    })
+
+    expect(msg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_FETCH_FAILED)
+    expect(msg.sourceModel).toBe('doitx-3.0-pro')
+    expect(msg.message.content[0]).toMatchObject({ type: 'text', text: getImageFetchFailedErrorMessage() })
+    // The raw upstream detail (with the status code) is preserved.
+    expect(msg.errorDetails).toContain('403')
+  })
+
+  test('does not misfire on unsupported-model or count wording', () => {
+    expect(isImageFetchFailedError('This model does not support image blocks')).toBe(false)
+    expect(isImageFetchFailedError('Image count 6 exceeds limit 4 per request.')).toBe(false)
+    // A "download" word without a failure signal is not a fetch failure.
+    expect(isImageFetchFailedError('image download is supported')).toBe(false)
   })
 })
 

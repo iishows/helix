@@ -295,6 +295,20 @@ export function getImageCountExceededErrorMessage(limit?: number): string {
 }
 
 /**
+ * Guidance for a request rejected because the upstream could not fetch an image
+ * URL the request referenced (403/404/timeout, dead link, hotlink protection).
+ * The model may well support vision — the image just could not be downloaded —
+ * so this must not be reported as "model does not support images".
+ */
+export function getImageFetchFailedErrorMessage(): string {
+  const lead =
+    'The image could not be downloaded by the provider (the link may be private, expired, blocked, or unreachable).'
+  return getIsNonInteractiveSession()
+    ? `${lead} Attach the image as a local file, or use a publicly accessible URL, then retry.`
+    : `${lead} Double press esc to go back, attach the image as a local file or use a public URL, then retry.`
+}
+
+/**
  * Parse the per-request image cap out of an upstream count-exceeded message,
  * e.g. "Image count 6 exceeds limit 4 per request." -> 4. Returns undefined
  * when the provider's wording names no number.
@@ -327,6 +341,24 @@ export function isImageCountExceededError(raw: string): boolean {
     /\bnumber of images\b/.test(lower) ||
     /\bmaximum (?:number of )?images\b/.test(lower) ||
     /\bimages? (?:count )?(?:exceeds?|limit|limited)\b/.test(lower)
+  )
+}
+
+/**
+ * Whether an upstream error says it could not *fetch* a referenced image URL
+ * (e.g. "Failed to download image: source returned status code: 403"). Distinct
+ * from unsupported-image (model lacks vision) and count/size (limits): here the
+ * model is fine, the image just could not be retrieved. Without this the image-
+ * carrying 400 catch-all mislabels it as "model does not support images".
+ */
+export function isImageFetchFailedError(raw: string): boolean {
+  const lower = raw.toLowerCase()
+  if (!lower.includes('image')) return false
+  const fetchVerb = /\b(?:download|fetch|retrieve|load|get)\w*\b.*\bimage|image.*\b(?:download|fetch|retrieve|load)\w*\b/.test(lower)
+  if (!fetchVerb) return false
+  return (
+    /\b(?:failed|unable|error|could not|cannot|can't|timeout|timed out|status code|http|403|404|410)\b/.test(lower) ||
+    /\bnot (?:accessible|reachable|available)\b/.test(lower)
   )
 }
 // A 413 body can be a whole HTML page; keep enough to identify the server
@@ -929,6 +961,24 @@ export function getAssistantMessageFromError(
     })
   }
 
+  // Upstream could not FETCH a referenced image URL (403/404/dead link/timeout).
+  // Runs before the catch-all so this is not mislabeled "model does not support
+  // images" — the model is fine, the image just could not be downloaded. Kept in
+  // BUSINESS_ERROR_MEDIA_BLOCK_TYPES: the same link fails every turn, so strip it.
+  if (
+    error instanceof APIError &&
+    (error.status === 400 || error.status === 422) &&
+    isImageFetchFailedError(error.message)
+  ) {
+    return createAssistantAPIErrorMessage({
+      content: getImageFetchFailedErrorMessage(),
+      error: 'invalid_request',
+      errorDetails: getAPIErrorDetail(error),
+      businessErrorCode: BUSINESS_ERROR_CODES.IMAGE_FETCH_FAILED,
+      sourceModel: model,
+    })
+  }
+
   // Server rejected the afk-mode beta header (plan does not include auto
   // mode). AFK_MODE_BETA_HEADER is '' in non-TRANSCRIPT_CLASSIFIER builds,
   // so the truthy guard keeps this inert there.
@@ -1407,6 +1457,15 @@ export function classifyAPIError(error: unknown): string {
     isImageCountExceededError(error.message)
   ) {
     return 'image_count_exceeded'
+  }
+
+  // Image URL fetch failure (distinct from unsupported-model / limits)
+  if (
+    error instanceof APIError &&
+    (error.status === 400 || error.status === 422) &&
+    isImageFetchFailedError(error.message)
+  ) {
+    return 'image_fetch_failed'
   }
 
   // Tool use errors (400)

@@ -3901,6 +3901,7 @@ export const zh: Record<TranslationKey, string> = {
   'businessError.image_too_large': '這張圖片超出了當前模型可處理的大小。請壓縮圖片，或換一張更小的圖片。',
   'businessError.image_unsupported': '當前模型不支援圖片。請繼續使用文字，或切換到支援視覺的模型後重新傳送圖片。',
   'businessError.image_count_exceeded': '一則訊息裡圖片太多了。當前服務商限制了每則訊息的圖片數量，請分成多則訊息傳送。',
+  'businessError.image_fetch_failed': '服務商無法從圖片連結下載圖片（可能該連結需要權限、已失效、被封鎖或無法存取）。請把圖片作為本機檔案傳送，或改用可公開存取的連結後重試。',
   'businessError.request_too_large': '這次請求超出了服務商或中轉站允許的大小。下一則訊息會自動移除較早的圖片和文件；如果仍然失敗，請壓縮會話或新開會話。',
   'businessError.prompt_too_long': '當前上下文超出了模型限制。請先壓縮會話，或減少上下文後重試。',
   'businessError.autocompact_thrashing': '自動壓縮已停止：連續 3 次壓縮後上下文仍大部分被佔用，不到 3 輪又滿了。固定上下文（工具、MCP 服務、技能、CLAUDE.md）對目前上下文視窗來說過大。請關閉不用的 MCP 服務或技能、精簡 CLAUDE.md、改用上下文視窗更大的模型，或開新對話。',
