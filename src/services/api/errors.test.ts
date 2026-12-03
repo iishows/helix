@@ -286,6 +286,37 @@ describe('image URL fetch failures', () => {
     // A "download" word without a failure signal is not a fetch failure.
     expect(isImageFetchFailedError('image download is supported')).toBe(false)
   })
+
+  test('classifies an invalid/missing image_url parameter as a fetch failure, not unsupported', () => {
+    const message =
+      'Provider API error: The request parameter image_url is invalid or missing. Please check the value of this parameter.'
+    expect(isImageFetchFailedError(message)).toBe(true)
+    expect(isUnsupportedImageInputErrorMessage(message)).toBe(false)
+
+    const error = new APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message } },
+      message,
+      undefined,
+    )
+    const msg = getAssistantMessageFromError(error, 'doitx-3.0-pro', {
+      messagesForAPI: [userWithImages] as never,
+    })
+    expect(msg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_FETCH_FAILED)
+  })
+
+  test('still routes image_url SCHEMA rejections to IMAGE_UNSUPPORTED, not fetch-failed', () => {
+    // Text-only schema errors also contain "image_url" and "invalid"/"not one of";
+    // they mean the model rejects the image type, so they must stay unsupported.
+    for (const schemaMessage of [
+      "Invalid value for 'messages[0].content[1].type': 'image_url' is not one of ['text']",
+      'unknown variant `image_url`, expected `text` at line 1',
+      "Input should be 'text'; received 'image_url'",
+    ]) {
+      expect(isImageFetchFailedError(schemaMessage)).toBe(false)
+      expect(isUnsupportedImageInputErrorMessage(schemaMessage)).toBe(true)
+    }
+  })
 })
 
 describe('context overflow errors', () => {

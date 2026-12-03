@@ -354,6 +354,18 @@ export function isImageCountExceededError(raw: string): boolean {
 export function isImageFetchFailedError(raw: string): boolean {
   const lower = raw.toLowerCase()
   if (!lower.includes('image')) return false
+  // A broken/invalid image reference (missing or malformed URL, unusable param) is
+  // the same user-facing problem as a failed fetch: the model is fine, the image
+  // is not usable. e.g. "The request parameter image_url is invalid or missing."
+  // Exclude schema rejections ("unknown variant image_url", "is not one of ['text']")
+  // which mean the model is text-only and belong to isUnsupportedImageInputErrorMessage.
+  if (
+    /\bimage_url\b/.test(lower) &&
+    /\b(?:invalid|missing|malformed|unusable|unreadable|corrupt|empty|broken)\b/.test(lower) &&
+    !/\b(?:unknown variant|expected\b|not one of|only text|schema|enum)\b/.test(lower)
+  ) {
+    return true
+  }
   const fetchVerb = /\b(?:download|fetch|retrieve|load|get)\w*\b.*\bimage|image.*\b(?:download|fetch|retrieve|load)\w*\b/.test(lower)
   if (!fetchVerb) return false
   return (
