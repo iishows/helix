@@ -288,3 +288,24 @@ for (const order of ['shell-write', 'write-shell'] as const) {
     expect(recovery.messages).toHaveLength(2048)
   })
 }
+
+test('walks only the recent tail of an oversized transcript and reports it incomplete', async () => {
+  // Head filled past the 8MB tail-scan cap; the newest tail state must survive
+  // and the skipped prefix must mark every category incomplete so callers
+  // degrade instead of blocking on a multi-second whole-file walk.
+  const headGoal = { type: 'system', subtype: 'local_command', uuid: 'head-goal', content: '<local-command-stdout>Goal set: old goal</local-command-stdout>', timestamp: '2026-01-01T00:00:00.000Z' }
+  const filler = Array.from({ length: 130 }, (_, index) => entry('assistant', `filler-${index}`, [{ type: 'text', text: 'x'.repeat(256 * 1024) }]))
+  const tailTodo = entry('assistant', 'tail-todo', [{ type: 'tool_use', id: 'todo-use', name: 'TodoWrite', input: { todos: [{ content: 'recent task', status: 'in_progress' }] } }])
+  await writeFile(file, [headGoal, ...filler, tailTodo].map(value => JSON.stringify(value)).join('\n') + '\n')
+
+  const size = (await import('node:fs/promises')).stat(file).then(s => s.size)
+  expect(await size).toBeGreaterThan(32 * 1024 * 1024)
+
+  const recovery = await service.getSessionHistoryRecovery(id)
+
+  expect(recovery.status).toBe('incomplete')
+  expect(recovery.completeness?.workspace).toBe(false)
+  expect(recovery.completeness?.goal).toBe(false)
+  // The tail (newest) state survives even though the head was skipped.
+  expect(recovery.messages.some(message => message.id === 'tail-todo')).toBe(true)
+})

@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HISTORY_SEMANTIC_RECORD_BYTES, streamBoundedHistory, withHistoryReadBudget } from './boundedSessionHistory.js'
@@ -7,6 +7,16 @@ import type { MessageEntry, SessionTaskNotification } from './sessionService.js'
 
 const RECOVERY_BYTES = 3 * 1024 * 1024
 const STATE_RECORD_BYTES = 64 * 1024
+// Cap how far back a full recovery scan walks. Recovery reconstructs the LATEST
+// state (goal, todos, usage, activity), and all of it is "last-seen wins", so
+// the newest slice is usually sufficient. A transcript beyond this is scanned
+// from the tail only — turning a multi-second walk of a hundreds-of-MB file
+// into a bounded read of the recent end — and the skipped prefix is reported as
+// incomplete so callers (workspace/status, history-recovery) degrade instead of
+// blocking. Kept well above typical sessions (a 24MB one still scans whole, so
+// workspace file evidence anywhere in it is retained) while still bounding the
+// pathological hundreds-of-MB files that stalled the event loop.
+const RECOVERY_TAIL_SCAN_BYTES = 32 * 1024 * 1024
 const TASK_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList'])
 const WORKSPACE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell'])
@@ -70,6 +80,17 @@ export async function recoverBoundedSessionHistory(options: {
           completeness[previous.category] = false
         }
         saveEvidence.run(evidence.message.id, evidence.ordinal, json, category)
+      }
+      // Only walk the recent tail of a very large transcript (see constant doc).
+      const sourceSize = (await stat(options.filePath)).size
+      const truncatedHead = sourceSize > RECOVERY_TAIL_SCAN_BYTES
+      const startOffset = truncatedHead ? sourceSize - RECOVERY_TAIL_SCAN_BYTES : undefined
+      if (truncatedHead) {
+        // The skipped prefix may hold the earliest state; every category is
+        // potentially incomplete, so callers degrade rather than trust it. This
+        // is a scan-range cut, not omitted records, so it does not bump the
+        // omitted-record count (status derives from completeness anyway).
+        completeness.goal = completeness.todos = completeness.activity = completeness.usage = completeness.workspace = false
       }
       const scan = await streamBoundedHistory(options.filePath, (entry) => {
         ordinal++
@@ -178,7 +199,7 @@ export async function recoverBoundedSessionHistory(options: {
         }
         if (workspaceResults.length) saveActivity({ ordinal, message: { ...base, content: workspaceResults, toolUseResult: message.toolUseResult } }, 'workspace')
         if (agentBlocks.length) saveActivity({ ordinal, message: { ...base, content: agentBlocks } })
-      }, options.signal, { maxRecordBytes: HISTORY_SEMANTIC_RECORD_BYTES })
+      }, options.signal, { maxRecordBytes: HISTORY_SEMANTIC_RECORD_BYTES, startOffset })
       database.exec('COMMIT')
       const priority = [goalBase, goalStatus, lastTodo, lastTask?.message.id === lastTodo?.message.id ? undefined : lastTask, lastUser].filter((value): value is Evidence => Boolean(value))
       const messages = new Map(priority.map(evidence => [evidence.message.id, evidence]))
