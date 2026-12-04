@@ -669,6 +669,14 @@ function compareIndexedListRows(left: IndexedSessionRow, right: IndexedSessionRo
 const DEFAULT_SESSION_LIST_CACHE_MAX_ENTRIES = 16
 const DEFAULT_SESSION_LIST_SUMMARY_CACHE_MAX_ENTRIES = 20_000
 
+// getSessionLaunchInfo reads launch state from the head for transcripts above this
+// size instead of streaming the whole file. A full metadata projection on a
+// 100-250MB session costs 4-25s of CPU, which stalls the server event loop when
+// several such reads overlap. Launch fields all live in the head session-meta
+// records, so the whole-file walk is unnecessary for this caller.
+const LAUNCH_INFO_FULL_SCAN_THRESHOLD_BYTES = 16 * 1024 * 1024
+const LAUNCH_INFO_HEAD_SCAN_BYTES = 4 * 1024 * 1024
+
 const VALID_SESSION_PERMISSION_MODES = new Set([
   'default',
   'acceptEdits',
@@ -1458,6 +1466,57 @@ export class SessionService {
     return (await this.getMetadataProjection(filePath, projectDir)).summary
   }
 
+  private makeMetadataScanState() {
+    return {
+      workDir: undefined as string | undefined, cwd: undefined as string | undefined,
+      repository: undefined as PreparedSessionWorkspace['repository'] | undefined,
+      worktreeSession: undefined as PersistedWorktreeSession | null | undefined,
+      agentProfile: 'standard' as 'standard' | 'lean',
+      permissionMode: undefined as string | undefined,
+      runtimeProviderId: undefined as string | null | undefined,
+      runtimeModelId: undefined as string | undefined, effortLevel: undefined as string | undefined,
+      openAIFastMode: undefined as boolean | undefined,
+      customTitle: null as string | null, nonemptyCustomTitle: null as string | null,
+      goalTitle: null as string | null, aiTitle: null as string | null, firstUserTitle: null as string | null,
+      createdAt: null as string | null, modifiedAt: null as string | null,
+      count: 0, launchCount: 0, isTeamWorker: false,
+    }
+  }
+
+  private applyMetadataScanEntry(state: ReturnType<SessionService['makeMetadataScanState']>, entry: RawEntry): void {
+    if (!state.createdAt && entry.timestamp) state.createdAt = entry.timestamp
+    if ((entry.type === 'user' || entry.type === 'assistant') && entry.message?.role) {
+      state.count++
+      if (!entry.isMeta) state.modifiedAt = this.latestTimestamp(state.modifiedAt, entry.timestamp)
+    }
+    state.launchCount += this.countTranscriptMessages([entry])
+    if (typeof entry.cwd === 'string' && entry.cwd.trim()) state.cwd = normalizeDriveRootPathForPlatform(entry.cwd)
+    const record = entry as Record<string, unknown>
+    if (record.entrypoint === 'claude-desktop-team-worker') state.isTeamWorker = true
+    if (entry.type === 'session-meta') {
+      if (entry.agentProfile === 'standard' || entry.agentProfile === 'lean') state.agentProfile = entry.agentProfile
+      if (typeof record.workDir === 'string') state.workDir = normalizeDriveRootPathForPlatform(record.workDir)
+      state.permissionMode = this.resolvePermissionModeFromEntries([entry]) ?? state.permissionMode
+      if (record.runtimeProviderId === null || typeof record.runtimeProviderId === 'string') state.runtimeProviderId = record.runtimeProviderId as string | null
+      if (typeof record.runtimeModelId === 'string') state.runtimeModelId = record.runtimeModelId
+      state.effortLevel = resolveSessionEffortLevel(record, state.effortLevel)
+      if (typeof record.openAIFastMode === 'boolean') state.openAIFastMode = record.openAIFastMode
+    }
+    state.repository = this.resolveRepositoryFromEntries([entry]) ?? state.repository
+    const worktree = this.resolveWorktreeSessionFromEntries([entry])
+    if (worktree !== undefined) state.worktreeSession = worktree
+    if (entry.type === 'custom-title') {
+      if (typeof entry.customTitle === 'string') state.customTitle = entry.customTitle
+      if (typeof entry.customTitle === 'string' && entry.customTitle.trim()) state.nonemptyCustomTitle = entry.customTitle
+    }
+    state.goalTitle ??= extractGoalCreationTitle(entry)
+    if (entry.type === 'ai-title' && entry.aiTitle) state.aiTitle = cleanSessionTitleSource(String(entry.aiTitle)) || state.aiTitle
+    if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && entry.message?.role === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message.content)
+    // Metadata has a separate fixed bound even when a file contains only
+    // a handful of maliciously large scalar values or repository fields.
+    if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024) throw new ApiError(413, 'Session metadata exceeds its resource budget', 'SESSION_METADATA_TOO_LARGE')
+  }
+
   private async getMetadataProjection(filePath: string, projectDir: string): Promise<{
     summary: SessionListSummary
     launchInfo: SessionLaunchInfo
@@ -1476,55 +1535,9 @@ export class SessionService {
     const pending = this.metadataProjectionRequests.get(requestKey)
     if (pending) return pending
     const request = withHistoryReadBudget(undefined, async () => {
-      const makeState = () => ({
-        workDir: undefined as string | undefined, cwd: undefined as string | undefined,
-        repository: undefined as PreparedSessionWorkspace['repository'] | undefined,
-        worktreeSession: undefined as PersistedWorktreeSession | null | undefined,
-        agentProfile: 'standard' as 'standard' | 'lean',
-        permissionMode: undefined as string | undefined,
-        runtimeProviderId: undefined as string | null | undefined,
-        runtimeModelId: undefined as string | undefined, effortLevel: undefined as string | undefined,
-        openAIFastMode: undefined as boolean | undefined,
-        customTitle: null as string | null, nonemptyCustomTitle: null as string | null,
-        goalTitle: null as string | null, aiTitle: null as string | null, firstUserTitle: null as string | null,
-        createdAt: null as string | null, modifiedAt: null as string | null,
-        count: 0, launchCount: 0, isTeamWorker: false,
-      })
-      const launch = makeState()
-      const summary = makeState()
-      const apply = (state: ReturnType<typeof makeState>, entry: RawEntry) => {
-        if (!state.createdAt && entry.timestamp) state.createdAt = entry.timestamp
-        if ((entry.type === 'user' || entry.type === 'assistant') && entry.message?.role) {
-          state.count++
-          if (!entry.isMeta) state.modifiedAt = this.latestTimestamp(state.modifiedAt, entry.timestamp)
-        }
-        state.launchCount += this.countTranscriptMessages([entry])
-        if (typeof entry.cwd === 'string' && entry.cwd.trim()) state.cwd = normalizeDriveRootPathForPlatform(entry.cwd)
-        const record = entry as Record<string, unknown>
-        if (record.entrypoint === 'claude-desktop-team-worker') state.isTeamWorker = true
-        if (entry.type === 'session-meta') {
-          if (entry.agentProfile === 'standard' || entry.agentProfile === 'lean') state.agentProfile = entry.agentProfile
-          if (typeof record.workDir === 'string') state.workDir = normalizeDriveRootPathForPlatform(record.workDir)
-          state.permissionMode = this.resolvePermissionModeFromEntries([entry]) ?? state.permissionMode
-          if (record.runtimeProviderId === null || typeof record.runtimeProviderId === 'string') state.runtimeProviderId = record.runtimeProviderId as string | null
-          if (typeof record.runtimeModelId === 'string') state.runtimeModelId = record.runtimeModelId
-          state.effortLevel = resolveSessionEffortLevel(record, state.effortLevel)
-          if (typeof record.openAIFastMode === 'boolean') state.openAIFastMode = record.openAIFastMode
-        }
-        state.repository = this.resolveRepositoryFromEntries([entry]) ?? state.repository
-        const worktree = this.resolveWorktreeSessionFromEntries([entry])
-        if (worktree !== undefined) state.worktreeSession = worktree
-        if (entry.type === 'custom-title') {
-          if (typeof entry.customTitle === 'string') state.customTitle = entry.customTitle
-          if (typeof entry.customTitle === 'string' && entry.customTitle.trim()) state.nonemptyCustomTitle = entry.customTitle
-        }
-        state.goalTitle ??= extractGoalCreationTitle(entry)
-        if (entry.type === 'ai-title' && entry.aiTitle) state.aiTitle = cleanSessionTitleSource(String(entry.aiTitle)) || state.aiTitle
-        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && entry.message?.role === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message.content)
-        // Metadata has a separate fixed bound even when a file contains only
-        // a handful of maliciously large scalar values or repository fields.
-        if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024) throw new ApiError(413, 'Session metadata exceeds its resource budget', 'SESSION_METADATA_TOO_LARGE')
-      }
+      const launch = this.makeMetadataScanState()
+      const summary = this.makeMetadataScanState()
+      const apply = this.applyMetadataScanEntry.bind(this)
       const scan = await streamSessionMetadata(filePath, (entry, completeLine) => {
         apply(launch, entry as RawEntry)
         if (completeLine) apply(summary, entry as RawEntry)
@@ -5005,9 +5018,74 @@ export class SessionService {
     const found = await this.findSessionFile(sessionId)
     if (!found) return memory ? { ...memory, transcriptMessageCount: 0 } : null
 
+    // Huge append-only transcripts: read only the head instead of streaming the
+    // whole file (see getSessionLaunchInfoFromHead). The active in-memory launch
+    // info already reflects live state, so prefer it when present.
+    try {
+      const st = await fs.stat(found.filePath)
+      if (st.size > LAUNCH_INFO_FULL_SCAN_THRESHOLD_BYTES) {
+        const projected = await this.getSessionLaunchInfoFromHead(found.filePath, found.projectDir, st)
+        return { ...projected, ...memory, transcriptMessageCount: memory?.transcriptMessageCount ?? projected.transcriptMessageCount }
+      }
+    } catch {
+      // Fall through to the full projection on stat/read failure.
+    }
+
     const projection = await this.getMetadataProjection(found.filePath, found.projectDir)
     const projected = projection.launchInfo
     return { ...projected, ...memory, transcriptMessageCount: projected.transcriptMessageCount }
+  }
+
+  /**
+   * Launch info for very large, append-only transcripts, read from the head only.
+   *
+   * A full metadata projection streams and JSON-parses the entire file to total
+   * messageCount and modifiedAt; on a 100-250MB session that is 4-25s of CPU that,
+   * across concurrent requests on Bun's single thread, stalls the server event
+   * loop. Callers of getSessionLaunchInfo only need the launch fields (workDir,
+   * repository, worktree, agentProfile, permissionMode, model/effort) and a
+   * "has history" signal — all of which live in the head -meta records — never an
+   * exact count. So for files past a size threshold we scan only the first few MB.
+   * Any launch field that would only appear later in a pathological file degrades
+   * to its head value; this is the same trade the recovery tail-scan accepts.
+   */
+  private readonly launchInfoHeadCache = new Map<string, { signature: string; result: SessionLaunchInfo }>()
+
+  private async getSessionLaunchInfoFromHead(
+    filePath: string,
+    projectDir: string,
+    stat: { size: number },
+  ): Promise<SessionLaunchInfo> {
+    const signature = `${stat.size}`
+    const key = `${this.getConfigDir()}\0${filePath}`
+    const cached = this.launchInfoHeadCache.get(key)
+    if (cached?.signature === signature) return cached.result
+    const state = this.makeMetadataScanState()
+    const apply = this.applyMetadataScanEntry.bind(this)
+    const scan = await streamSessionMetadata(filePath, (entry) => apply(state, entry as RawEntry), undefined, {
+      endOffset: LAUNCH_INFO_HEAD_SCAN_BYTES,
+    })
+    const result: SessionLaunchInfo = {
+      filePath, projectDir,
+      workDir: (state.workDir !== undefined ? state.workDir : state.cwd ?? this.desanitizePath(projectDir)) || process.cwd(),
+      customTitle: state.customTitle,
+      // Approximate: enough to know the session has history (>0). Exact counts
+      // come from the full projection on the list path.
+      transcriptMessageCount: state.launchCount,
+      agentProfile: state.agentProfile,
+      ...(state.permissionMode ? { permissionMode: state.permissionMode } : {}),
+      ...(state.runtimeProviderId !== undefined ? { runtimeProviderId: state.runtimeProviderId } : {}),
+      ...(state.runtimeModelId ? { runtimeModelId: state.runtimeModelId } : {}),
+      ...(state.effortLevel ? { effortLevel: state.effortLevel } : {}),
+      ...(state.openAIFastMode !== undefined ? { openAIFastMode: state.openAIFastMode } : {}),
+      ...(state.repository ? { repository: state.repository } : {}),
+      ...(state.worktreeSession !== undefined ? { worktreeSession: state.worktreeSession } : {}),
+    }
+    void scan
+    this.launchInfoHeadCache.delete(key)
+    this.launchInfoHeadCache.set(key, { signature, result })
+    while (this.launchInfoHeadCache.size > 64) this.launchInfoHeadCache.delete(this.launchInfoHeadCache.keys().next().value!)
+    return result
   }
 
   async deleteSessionFile(sessionId: string): Promise<void> {
