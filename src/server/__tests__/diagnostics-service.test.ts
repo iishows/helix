@@ -204,6 +204,51 @@ describe('DiagnosticsService', () => {
     expect(await fs.readFile(unrelatedFile, 'utf-8')).toBe('unrelated\n')
   })
 
+  test('skips the full scan when the oldest event is still within retention', async () => {
+    const service = new DiagnosticsService()
+    // Seed a fresh oldest event directly, then write through the service.
+    await fs.mkdir(path.dirname(service.getDiagnosticsPath()), { recursive: true })
+    const fresh = { id: 'fresh-oldest', timestamp: new Date().toISOString(), type: 'seed', severity: 'info', summary: 'fresh' }
+    await fs.writeFile(service.getDiagnosticsPath(), `${JSON.stringify(fresh)}\n`)
+
+    let scans = 0
+    const original = (service as unknown as { scanDiagnosticsFile: () => Promise<unknown> }).scanDiagnosticsFile.bind(service)
+    ;(service as unknown as { scanDiagnosticsFile: () => Promise<unknown> }).scanDiagnosticsFile = () => {
+      scans += 1
+      return original()
+    }
+    // Force a sweep opportunity on this write.
+    ;(service as unknown as { lastRetentionSweepAt: number }).lastRetentionSweepAt = 0
+
+    await service.recordEvent({ type: 'fresh_write', summary: 'x' })
+
+    // Oldest line is fresh and the file is tiny, so no full scan is needed.
+    expect(scans).toBe(0)
+  })
+
+  test('does not re-scan the whole diagnostics file on every write within the sweep window', async () => {
+    // The full-file scan/parse is the expensive part of retention; it must run at
+    // most once per sweep window, not on every appended event. Before the fix the
+    // 60s window let a busy session re-read the 10MB+ file repeatedly, stalling the
+    // server event loop (visible as server_event_loop_stall).
+    const service = new DiagnosticsService()
+    let scans = 0
+    const original = (service as unknown as { scanDiagnosticsFile: () => Promise<unknown> }).scanDiagnosticsFile.bind(service)
+    ;(service as unknown as { scanDiagnosticsFile: () => Promise<unknown> }).scanDiagnosticsFile = () => {
+      scans += 1
+      return original()
+    }
+
+    await service.recordEvent({ type: 'probe_one', summary: 'one' })
+    const afterFirst = scans
+    await service.recordEvent({ type: 'probe_two', summary: 'two' })
+    await service.recordEvent({ type: 'probe_three', summary: 'three' })
+
+    // First write may sweep (initial lastSweep=0); later writes inside the window must not.
+    expect(afterFirst).toBeLessThanOrEqual(1)
+    expect(scans).toBe(afterFirst)
+  })
+
   test('defaults an unclassified event to info, not error', async () => {
     const service = new DiagnosticsService()
     await service.recordEvent({ type: 'some_unclassified_event', summary: 'no severity given' })

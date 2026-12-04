@@ -88,7 +88,13 @@ const MAX_STRING_LENGTH = 4096
 const MAX_TEXT_FILE_EXPORT_LENGTH = 256 * 1024
 const MAX_ARRAY_ITEMS = 40
 const MAX_OBJECT_KEYS = 80
-const RETENTION_SWEEP_INTERVAL_MS = 60 * 1000
+// How often enforceRetention may re-scan the whole diagnostics JSONL. Each scan
+// reads and JSON.parses the entire file (11MB+ after a busy day), which is a
+// multi-hundred-ms synchronous CPU burst on the server event loop — pausing every
+// in-flight request. Expiring 7-day-old events a few minutes later is harmless,
+// so sweep far less often than the old 60s. Per-write appends stay unbuffered;
+// this only gates the expensive full-file scan/compaction.
+const RETENTION_SWEEP_INTERVAL_MS = 10 * 60 * 1000
 const TRUNCATED_OLDER_CONTENT_MARKER = '[TRUNCATED OLDER CONTENT]\n'
 const SENSITIVE_KEY_RE = /(api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|\btoken\b|secret|password|authorization|cookie|oauth)/i
 
@@ -927,7 +933,14 @@ export class DiagnosticsService {
     const forceCompaction = (stat?.size ?? 0) > MAX_DIAGNOSTICS_BYTES
     const now = Date.now()
     if (!force && !forceCompaction && now - this.lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return
-    if (stat) {
+    // The structured log is append-only, so the first physical line is the oldest
+    // event. If that one has not expired and the file is under its size cap, no
+    // event can be stale and no compaction is due — skip the full read+parse of
+    // the whole (10MB+) JSONL, which was a seconds-long synchronous CPU burst on
+    // the server event loop whenever it ran during a busy session.
+    if (stat && !force && !forceCompaction && (await this.oldestEventIsFresh(cutoff))) {
+      this.lastRetentionSweepAt = now
+    } else if (stat) {
       const scan = await this.scanDiagnosticsFile()
       const hasStaleEvent = scan.events.some((event) => Date.parse(event.timestamp) < cutoff)
       if (compactStructured || forceCompaction || hasStaleEvent) {
@@ -954,6 +967,34 @@ export class DiagnosticsService {
     ])
     await this.enforceExportRetention(cutoff)
     this.lastRetentionSweepAt = now
+  }
+
+  /**
+   * Cheap retention pre-check: read only the first line of the append-only
+   * structured log and report whether its event is still within the retention
+   * window. Returns false (forcing a full scan) whenever the answer is not
+   * certain — empty file, unreadable/corrupt first line, or a missing timestamp —
+   * so this can only ever skip work, never retain stale data incorrectly.
+   */
+  private async oldestEventIsFresh(cutoff: number): Promise<boolean> {
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined
+    try {
+      handle = await fs.open(this.getDiagnosticsPath(), 'r')
+      const buffer = Buffer.allocUnsafe(64 * 1024)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+      if (!bytesRead) return false
+      const firstLine = buffer.subarray(0, bytesRead).toString('utf-8').split('\n', 1)[0]
+      if (!firstLine) return false
+      const parsed = JSON.parse(firstLine) as unknown
+      if (!this.isDiagnosticEvent(parsed)) return false
+      const at = Date.parse(parsed.timestamp)
+      if (!Number.isFinite(at)) return false
+      return at >= cutoff
+    } catch {
+      return false
+    } finally {
+      await handle?.close().catch(() => undefined)
+    }
   }
 
   private async readPersistedCorruptLineCount(
