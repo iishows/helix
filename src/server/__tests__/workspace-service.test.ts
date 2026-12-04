@@ -256,6 +256,25 @@ describe('WorkspaceService', () => {
     })
   })
 
+  it('lists every untracked file but skips per-file line counts past the cap', async () => {
+    const repoDir = await createGitWorkspace()
+    // Well past MAX_UNTRACKED_STAT_COUNT: each would otherwise be stat+read.
+    const generated = path.join(repoDir, 'generated')
+    await fs.mkdir(generated)
+    const count = 600
+    await Promise.all(Array.from({ length: count }, (_, i) =>
+      fs.writeFile(path.join(generated, `asset-${i}.txt`), 'line\n')))
+    const service = new WorkspaceService(async (sessionId) => sessionId === 'session-1' ? repoDir : null)
+
+    const result = await service.getStatus('session-1')
+
+    expect(result.state).toBe('ok')
+    const untracked = result.changedFiles.filter((file) => file.status === 'untracked')
+    // All files are still listed; the cap only drops the line count.
+    expect(untracked.length).toBeGreaterThanOrEqual(count)
+    expect(untracked.every((file) => file.additions === 0 && file.deletions === 0)).toBe(true)
+  })
+
   it('scopes git status and diff paths to a nested workDir inside a repo', async () => {
     const { repoDir, workDir } = await createNestedGitWorkspace()
     const service = new WorkspaceService(async (sessionId) => sessionId === 'session-1' ? workDir : null)

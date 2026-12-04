@@ -30,6 +30,13 @@ import {
 
 const MAX_PREVIEW_BYTES = 1024 * 1024
 const MAX_UNTRACKED_STAT_BYTES = 256 * 1024
+// Above this many untracked files, stop opening each one to count lines. A repo
+// with tens of thousands of untracked files (generated assets, node_modules
+// that slipped past .gitignore, OCR data dirs) turned workspace/status into a
+// multi-second stat+read storm on a slow workspace volume. Over the cap every
+// untracked entry is still listed, just without a per-file line count — the
+// count is cosmetic and the user can see the file is present.
+const MAX_UNTRACKED_STAT_COUNT = 500
 const GIT_TIMEOUT_MS = 5_000
 const MAX_GIT_BUFFER_BYTES = 2_000_000
 const VCS_METADATA_DIRECTORY_NAMES = new Set(['.git', '.svn', '.hg', '.bzr', '.jj', '.sl'])
@@ -390,10 +397,17 @@ export class WorkspaceService {
       }
     }
 
+    // Counting lines for every untracked file means stat+read on each; a repo
+    // with tens of thousands of them stalls here. Past the cap, list them all
+    // but skip the per-file line count.
+    const untrackedCount = scopedEntries.reduce((n, entry) => n + (entry.status === 'untracked' ? 1 : 0), 0)
+    const skipUntrackedStats = untrackedCount > MAX_UNTRACKED_STAT_COUNT
     const changedFiles = await Promise.all(
       scopedEntries.map(async (entry) => {
         const stats = entry.status === 'untracked'
-          ? await this.getDiffStats(repoInfo.repoRoot, entry)
+          ? (skipUntrackedStats
+              ? { kind: 'ok' as const, additions: 0, deletions: 0 }
+              : await this.getDiffStats(repoInfo.repoRoot, entry))
           : {
               kind: 'ok' as const,
               ...(trackedStats.statsByRepoPath.get(entry.repoPath) ?? {
