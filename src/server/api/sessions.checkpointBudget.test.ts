@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 
 // Checkpoints drop tool output while parsing; everything else stays resident.
-const retainedBudget = 24 * 1024 * 1024
+// Must match CHECKPOINT_RETAINED_TRANSCRIPT_BYTES in sessionRewindService.ts.
+const retainedBudget = 6 * 1024 * 1024
 const sourceBudget = 256 * 1024 * 1024
 const originalEnvironment = { ...process.env }
 let sandbox: string

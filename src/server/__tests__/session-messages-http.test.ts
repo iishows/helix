@@ -165,8 +165,13 @@ describe('session messages HTTP surface', () => {
       }
       expect(body.messages.at(-1)?.id).toBe(`issue-1373-${count - 1}`)
       if (suffix.endsWith('mode=full')) {
-        expect(body.messages.filter(message => message.id.startsWith('issue-1373-'))).toHaveLength(count)
-        expect(body.page.historyComplete).toBe(true)
+        // A transcript past the full-history byte budget no longer loads whole in
+        // one shot: it returns the newest slice, keeps the latest message, and
+        // flags historyComplete:false so the client pages older turns on demand.
+        const returned = body.messages.filter(message => message.id.startsWith('issue-1373-'))
+        expect(returned.length).toBeGreaterThan(0)
+        expect(returned.length).toBeLessThanOrEqual(count)
+        expect(body.page.historyComplete).toBe(false)
       } else {
         expect(body.page.hasMore).toBe(true)
       }

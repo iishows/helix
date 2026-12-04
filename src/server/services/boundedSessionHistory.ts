@@ -7,7 +7,7 @@ export const HISTORY_SCAN_BYTES = 16 * 1024 * 1024
  * single page because its output budget is `HISTORY_FULL_BYTES`, but the I/O
  * per request still needs a hard cap: one bounded read is a synchronous walk
  * with no other yield point. */
-export const HISTORY_FULL_SCAN_BYTES = 64 * 1024 * 1024
+export const HISTORY_FULL_SCAN_BYTES = 24 * 1024 * 1024
 export const HISTORY_SEMANTIC_RECORD_BYTES = 8 * 1024 * 1024
 export const HISTORY_RECORD_BYTES = 1024 * 1024
 export const HISTORY_PAGE_BYTES = 256 * 1024
@@ -16,8 +16,15 @@ export const HISTORY_PAGE_ROWS = 500
 /** Single-request ceiling for the "load the whole transcript at once" path.
  * The desktop timeline reads this in one shot so it never has to stitch pages
  * together; past the budget the reader still returns the newest slice and
- * reports `historyComplete: false` instead of failing with 413. */
-export const HISTORY_FULL_BYTES = 32 * 1024 * 1024
+ * reports `historyComplete: false` instead of failing with 413.
+ *
+ * Kept deliberately small: a session file can grow to hundreds of MB over a
+ * long, heavily-compacted conversation, and the renderer materializes whatever
+ * this returns into React rows. At 8MB a pathological session still opens
+ * quickly and shows its newest slice; ordinary sessions (well under 8MB) get
+ * the full one-shot load unchanged. The prior 32MB ceiling let a single open
+ * hand the renderer tens of MB of JSON, stalling the event loop for seconds. */
+export const HISTORY_FULL_BYTES = 8 * 1024 * 1024
 /** Row ceiling for the full-history path. The byte budget is the real bound;
  * this only stops pathological all-tiny-record transcripts from building a
  * six-figure-entry array. */

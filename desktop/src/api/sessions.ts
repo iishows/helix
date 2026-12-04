@@ -8,14 +8,17 @@ import type { TraceCallRecord, TraceSession } from '../types/trace'
 /**
  * Hard ceiling for stitching a "full" transcript together in the renderer.
  * Without a cap, a very large session keeps paging until the entire history is
- * resident — tens of MB of JSON parsed into tens of thousands of React rows —
- * which is what drove the renderer to multi-GB RSS and stalled the event loop.
- * When the cap is hit we keep the newest pages, mark the result truncated, and
- * stop, rather than pulling the rest. The server budgets each page; this bounds
- * only how many pages the client will stitch in one go.
+ * resident — tens of MB of JSON parsed into thousands of React rows — which
+ * drove the renderer to multi-GB RSS and stalled its event loop for seconds.
+ * The server already bounds each page (HISTORY_FULL_BYTES); this bounds how
+ * many pages the client will stitch into the FIRST paint. Anything older than
+ * this stays available through the paged `fetchOlderHistoryPage` path, so a
+ * truncated first paint loses nothing — it just loads older turns on demand.
+ * Kept small so opening a pathological (hundreds-of-MB) session materializes
+ * only a few MB and stays responsive instead of freezing the UI.
  */
-const HISTORY_FULL_STITCH_MAX_BYTES = 48 * 1024 * 1024
-const HISTORY_FULL_STITCH_MAX_PAGES = 200
+const HISTORY_FULL_STITCH_MAX_BYTES = 8 * 1024 * 1024
+const HISTORY_FULL_STITCH_MAX_PAGES = 40
 
 export type SessionsResponse = {
   sessions: SessionListItem[]

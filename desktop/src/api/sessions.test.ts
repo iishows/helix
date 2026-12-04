@@ -417,11 +417,11 @@ describe('full session history assembly', () => {
   })
 
   it('stops stitching once the byte ceiling is crossed and marks the tail truncated', async () => {
-    // 30MB per page: the first page alone is under the 48MB ceiling, but after one
+    // 6MB per page: the first page is under the 8MB stitch ceiling, but after one
     // continuation the running total crosses it, so the loop must stop and keep
-    // the newest pages instead of pulling the whole 90MB history into memory.
+    // the newest pages instead of pulling the whole history into memory.
     const bigPage = (id: string, cursor: string | null) =>
-      page(id, cursor, { scannedBytes: 30 * 1024 * 1024 })
+      page(id, cursor, { scannedBytes: 6 * 1024 * 1024 })
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(response(bigPage('newest', 'older')))
       .mockResolvedValueOnce(response(bigPage('older', 'oldest')))

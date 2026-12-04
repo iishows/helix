@@ -213,7 +213,9 @@ function assertExpectedPromptMatches(
  * outlives a rejected preview.
  */
 const CHECKPOINT_SOURCE_TRANSCRIPT_BYTES = 256 * 1024 * 1024
-const CHECKPOINT_RETAINED_TRANSCRIPT_BYTES = 24 * 1024 * 1024
+// Must stay below HISTORY_FULL_BYTES (8MB in boundedSessionHistory.ts) so a
+// checkpoint payload never outgrows a normal full-history page.
+const CHECKPOINT_RETAINED_TRANSCRIPT_BYTES = 6 * 1024 * 1024
 
 /** One per checkpoint request, shared by its message and snapshot reads. */
 function createCheckpointReadBudget(signal?: AbortSignal): TranscriptReadBudget {
