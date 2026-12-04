@@ -49,3 +49,28 @@ it('reads launch info from the head of a >16MB transcript without scanning the w
   // Head sees messages, so the "has history" signal is positive.
   expect(info.transcriptMessageCount).toBeGreaterThan(0)
 })
+
+it('derives a list summary from the head of a >16MB transcript, with mtime for ordering', async () => {
+  const workDir = '/tmp/some/project'
+  const filePath = join(dir, 'big-list.jsonl')
+  const chunk: string[] = [
+    JSON.stringify({ type: 'user', uuid: 'u-0', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'hello world task' } }),
+    meta(workDir),
+  ]
+  for (let i = 0; i < 80; i++) chunk.push(assistant(i, 256 * 1024))
+  await writeFile(filePath, chunk.join('\n') + '\n')
+  const st = await stat(filePath)
+  expect(st.size).toBeGreaterThan(16 * 1024 * 1024)
+
+  const svc = new SessionService()
+  const projection = await (svc as unknown as {
+    getMetadataProjection: (f: string, p: string) => Promise<{ summary: { title: string; messageCount: number; modifiedAt: string; workDir: string } }>
+  }).getMetadataProjection(filePath, workDir)
+
+  // Title comes from the head; count is a positive "has history" signal; ordering
+  // falls back to the exact file mtime.
+  expect(projection.summary.title).toContain('hello world task')
+  expect(projection.summary.messageCount).toBeGreaterThan(0)
+  expect(projection.summary.modifiedAt).toBe(st.mtime.toISOString())
+  expect(projection.summary.workDir).toBe(workDir)
+})

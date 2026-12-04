@@ -1538,10 +1538,16 @@ export class SessionService {
       const launch = this.makeMetadataScanState()
       const summary = this.makeMetadataScanState()
       const apply = this.applyMetadataScanEntry.bind(this)
+      // Above the head-scan threshold, read only the head instead of streaming the
+      // whole file. A full walk on a 100-250MB session costs seconds of CPU; the
+      // session list reads many of them, and the message count it derives is only
+      // used as a "has history" signal. modifiedAt falls back to the file mtime,
+      // which is exact, so list ordering stays correct.
+      const headOnly = stat.size > BigInt(LAUNCH_INFO_FULL_SCAN_THRESHOLD_BYTES)
       const scan = await streamSessionMetadata(filePath, (entry, completeLine) => {
         apply(launch, entry as RawEntry)
         if (completeLine) apply(summary, entry as RawEntry)
-      })
+      }, undefined, headOnly ? { endOffset: LAUNCH_INFO_HEAD_SCAN_BYTES } : undefined)
       const shared = (state: typeof summary) => ({
         agentProfile: state.agentProfile,
         ...(state.permissionMode ? { permissionMode: state.permissionMode } : {}),
@@ -1556,7 +1562,9 @@ export class SessionService {
         summary: {
           title: summary.customTitle || summary.goalTitle || summary.aiTitle || summary.firstUserTitle || 'Untitled Session',
           createdAt: summary.createdAt ?? stat.birthtime.toISOString(),
-          modifiedAt: summary.modifiedAt ?? stat.mtime.toISOString(),
+          // Head-only scans never see the last message, so use the exact file mtime
+          // for ordering and keep the head-derived count as a "has history" signal.
+          modifiedAt: headOnly ? stat.mtime.toISOString() : (summary.modifiedAt ?? stat.mtime.toISOString()),
           messageCount: summary.count,
           ...(summary.isTeamWorker ? { isTeamWorker: true } : {}),
           workDir: summary.workDir || summary.cwd || this.desanitizePath(projectDir),
