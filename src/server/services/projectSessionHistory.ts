@@ -121,7 +121,9 @@ export class ProjectSessionHistory {
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const mutation = this.source.mutation()
+      const tCatalog = Date.now()
       const catalog = await this.loadCatalog()
+      const catalogMs = Date.now() - tCatalog
       if (scope !== this.source.scope()) throw this.expired()
 
       const grouped = new Map<string, { total: number; rows: ProjectHistoryRow[]; seen: Set<string> }>()
@@ -140,16 +142,23 @@ export class ProjectSessionHistory {
       }
 
       const sessions: SessionListItem[] = []
+      const tHydrate = Date.now()
+      let hydrateCount = 0
       for (const project of grouped.values()) {
         let hydrated = 0
         for (const row of project.rows) {
           const session = await this.source.hydrate(row)
+          hydrateCount += 1
           if (session) {
             sessions.push(session)
             hydrated += 1
           }
           if (hydrated >= limit) break
         }
+      }
+      const hydrateMs = Date.now() - tHydrate
+      if (catalogMs + hydrateMs > 800) {
+        console.error(`[previews PERF] catalog=${catalogMs}ms(len=${catalog.length}) hydrate=${hydrateMs}ms(count=${hydrateCount}) projects=${grouped.size}`)
       }
       if (mutation !== this.source.mutation()) continue
       if (scope !== this.source.scope()) throw this.expired()
