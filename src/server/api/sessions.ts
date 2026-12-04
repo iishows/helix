@@ -1440,6 +1440,51 @@ function sameResolvedPath(left: string | null | undefined, right: string | null 
   return path.resolve(left) === path.resolve(right)
 }
 
+// Short-lived per-workDir cache for the three git reads that /git-info spawns
+// (rev-parse, remote get-url, status --porcelain). The endpoint is polled
+// heavily whenever sessions refresh, and `status --porcelain` on a large worktree
+// can take seconds; identical requests within a few seconds reuse one spawn
+// instead of re-running git each time. The value is the raw command outputs, so
+// per-session assembly (branch/worktree overrides) still runs every request.
+interface GitInfoCacheEntry {
+  branch: string | null
+  remote: string | null
+  statusText: string | null
+  expiresAt: number
+}
+const GIT_INFO_CACHE_TTL_MS = 5_000
+const GIT_INFO_CACHE_MAX_ENTRIES = 64
+const gitInfoCache = new Map<string, GitInfoCacheEntry>()
+const gitInfoInFlight = new Map<string, Promise<GitInfoCacheEntry>>()
+
+async function readGitInfoCached(workDir: string): Promise<GitInfoCacheEntry> {
+  const key = path.resolve(workDir)
+  const cached = gitInfoCache.get(key)
+  if (cached && cached.expiresAt > Date.now()) return cached
+  const pending = gitInfoInFlight.get(key)
+  if (pending) return pending
+  const request = (async (): Promise<GitInfoCacheEntry> => {
+    const [branch, remote, statusText] = await Promise.all([
+      runGitInfoCommand(workDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      runGitInfoCommand(workDir, ['remote', 'get-url', 'origin']),
+      runGitInfoCommand(workDir, ['-c', 'core.fsmonitor=false', 'status', '--porcelain']),
+    ])
+    const entry: GitInfoCacheEntry = { branch, remote, statusText, expiresAt: Date.now() + GIT_INFO_CACHE_TTL_MS }
+    gitInfoCache.delete(key)
+    gitInfoCache.set(key, entry)
+    while (gitInfoCache.size > GIT_INFO_CACHE_MAX_ENTRIES) {
+      gitInfoCache.delete(gitInfoCache.keys().next().value!)
+    }
+    return entry
+  })()
+  gitInfoInFlight.set(key, request)
+  try {
+    return await request
+  } finally {
+    if (gitInfoInFlight.get(key) === request) gitInfoInFlight.delete(key)
+  }
+}
+
 function getGitInfoCommandTimeoutMs(): number {
   const raw = process.env.CC_HAHA_GIT_INFO_TIMEOUT_MS
   if (!raw) return DEFAULT_GIT_INFO_COMMAND_TIMEOUT_MS
@@ -1546,7 +1591,7 @@ async function getGitInfo(sessionId: string): Promise<Response> {
 
   try {
     // Get branch name
-    const gitBranch = await runGitInfoCommand(workDir, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const { branch: gitBranch, remote, statusText } = await readGitInfoCached(workDir)
     const materializedWorktree = !!worktree && (
       sameResolvedPath(workDir, worktree.path) ||
       sameResolvedPath(workDir, worktree.plannedPath)
@@ -1558,11 +1603,9 @@ async function getGitInfo(sessionId: string): Promise<Response> {
     )
 
     // Get repo name from remote or directory
-    const remote = await runGitInfoCommand(workDir, ['remote', 'get-url', 'origin'])
     const repoName = repoNameFromRemote(remote) || repoNameFromWorkDir(workDir)
 
     // Get short status
-    const statusText = await runGitInfoCommand(workDir, ['-c', 'core.fsmonitor=false', 'status', '--porcelain'])
     const changedFiles = statusText?.split('\n').filter(Boolean).length ?? 0
 
     return Response.json({

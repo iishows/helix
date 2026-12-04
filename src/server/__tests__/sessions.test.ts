@@ -4883,6 +4883,30 @@ describe('Sessions API', () => {
     }
   })
 
+  it('GET /api/sessions/:id/git-info caches a workDir briefly instead of re-running git each poll', async () => {
+    const workDir = await createCleanGitRepo(tmpDir)
+    const { sessionId } = await sessionService.createSession(workDir)
+    const sessionsMap = (conversationService as any).sessions as Map<string, { workDir: string }>
+    sessionsMap.set(sessionId, { workDir })
+    try {
+      const first = (await (await fetch(`${baseUrl}/api/sessions/${sessionId}/git-info`)).json()) as { branch: string | null }
+      expect(first.branch).toBe('main')
+
+      // Switch the branch behind the session; an immediate second poll within the
+      // TTL must still report the cached branch (git was not re-run).
+      git(workDir, 'checkout', '-b', 'feature/cached')
+      const second = (await (await fetch(`${baseUrl}/api/sessions/${sessionId}/git-info`)).json()) as { branch: string | null }
+      expect(second.branch).toBe('main')
+
+      // After the TTL elapses the next poll re-reads git and sees the new branch.
+      await new Promise((resolve) => setTimeout(resolve, 5_200))
+      const third = (await (await fetch(`${baseUrl}/api/sessions/${sessionId}/git-info`)).json()) as { branch: string | null }
+      expect(third.branch).toBe('feature/cached')
+    } finally {
+      sessionsMap.delete(sessionId)
+    }
+  }, 20_000)
+
   it('GET /api/sessions/:id/git-info should keep the session launch branch stable', async () => {
     const workDir = await createCleanGitRepo(tmpDir)
     const { sessionId } = await sessionService.createSession(
