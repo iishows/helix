@@ -37,6 +37,10 @@ const MAX_UNTRACKED_STAT_BYTES = 256 * 1024
 // untracked entry is still listed, just without a per-file line count — the
 // count is cosmetic and the user can see the file is present.
 const MAX_UNTRACKED_STAT_COUNT = 500
+// Combined old+new byte size past which countDiffStats stops running the exact
+// Myers diff (which is O(N*M) and stalls on large, heavily-changed files) and
+// reports a cheap line-count estimate instead. Exact for typical small edits.
+const MAX_DIFF_STATS_BYTES = 16 * 1024
 const GIT_TIMEOUT_MS = 5_000
 const MAX_GIT_BUFFER_BYTES = 2_000_000
 const VCS_METADATA_DIRECTORY_NAMES = new Set(['.git', '.svn', '.hg', '.bzr', '.jj', '.sl'])
@@ -44,6 +48,28 @@ const execFile = promisify(execFileCallback)
 
 function isVcsMetadataDirectoryName(name: string): boolean {
   return VCS_METADATA_DIRECTORY_NAMES.has(name.toLowerCase())
+}
+
+/**
+ * Cheap stand-in for an exact line diff of two large contents. We cannot know
+ * the true added/removed split without Myers, but the UI badge only needs a
+ * rough magnitude: report the size difference as additions when the file grew,
+ * or as deletions when it shrank, using the line counts of each side. Exact for
+ * pure additions/removals; approximate for rewrites, which is acceptable for a
+ * count that previously cost seconds of O(N*M) diff work.
+ */
+export function estimateDiffStats(oldContent: string, newContent: string): { additions: number; deletions: number } {
+  const countLines = (s: string): number => {
+    if (!s) return 0
+    let n = 0
+    for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) n++
+    return s.endsWith('\n') ? n : n + 1
+  }
+  const oldLines = countLines(oldContent)
+  const newLines = countLines(newContent)
+  return newLines >= oldLines
+    ? { additions: newLines - oldLines, deletions: 0 }
+    : { additions: 0, deletions: oldLines - newLines }
 }
 
 const LANGUAGE_MAP: Record<string, string> = {
@@ -1206,6 +1232,14 @@ export class WorkspaceService {
   }
 
   private countDiffStats(oldContent: string, newContent: string): { additions: number; deletions: number } {
+    // diffLines is Myers: O(N*M) on two highly divergent inputs. Medium files
+    // with large textual changes (e.g. regenerated i18n JSON, ~50-100KB) took
+    // hundreds of ms each; across a session's tracked files that summed to
+    // seconds and froze workspace/status. These counts only feed a UI "+N -M"
+    // badge, so above a small size use a cheap line-count estimate, not exact diff.
+    if (oldContent.length + newContent.length > MAX_DIFF_STATS_BYTES) {
+      return estimateDiffStats(oldContent, newContent)
+    }
     let additions = 0
     let deletions = 0
     for (const change of diffLines(oldContent, newContent)) {

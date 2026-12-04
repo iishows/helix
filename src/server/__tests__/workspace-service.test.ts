@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ApiError } from '../middleware/errorHandler.js'
-import { WorkspaceService } from '../services/workspaceService.js'
+import { WorkspaceService, estimateDiffStats } from '../services/workspaceService.js'
 import { WORKSPACE_DOCUMENT_FORMATS } from '../services/workspaceDocumentPreview.js'
 import {
   clearFilesystemAccessRootsForTests,
@@ -254,6 +254,19 @@ describe('WorkspaceService', () => {
       additions: 1,
       deletions: 0,
     })
+  })
+
+  it('estimates diff stats by line-count delta without an exact diff on large inputs', () => {
+    // Growth: report the extra lines as additions, nothing deleted.
+    const grew = estimateDiffStats('a\nb\n', 'a\nb\nc\nd\n')
+    expect(grew).toEqual({ additions: 2, deletions: 0 })
+    // Shrink: report the missing lines as deletions.
+    const shrank = estimateDiffStats('a\nb\nc\nd\n', 'a\nb\n')
+    expect(shrank).toEqual({ additions: 0, deletions: 2 })
+    // Identical line count: no reported change (approximate for rewrites).
+    expect(estimateDiffStats('a\nb\n', 'c\nd\n')).toEqual({ additions: 0, deletions: 0 })
+    // Empty -> content counts every new line.
+    expect(estimateDiffStats('', 'x\ny\nz')).toEqual({ additions: 3, deletions: 0 })
   })
 
   it('lists every untracked file but skips per-file line counts past the cap', async () => {
