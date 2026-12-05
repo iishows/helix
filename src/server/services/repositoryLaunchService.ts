@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { ApiError } from '../middleware/errorHandler.js'
 import { findCanonicalGitRoot, findGitRoot } from '../../utils/git.js'
 import { registerFilesystemAccessRoot } from './filesystemAccessRoots.js'
+import { withGitSlot } from './gitConcurrencyGate.js'
 import { normalizeDriveRootPathForPlatform } from './windowsDrivePath.js'
 import {
   ensureWorktreesDirExcluded,
@@ -168,32 +169,34 @@ async function runGit(
   args: string[],
   timeout = GIT_TIMEOUT_MS,
 ): Promise<GitResult> {
-  try {
-    const { stdout, stderr } = await execFile('git', args, {
-      cwd,
-      timeout,
-      windowsHide: true,
-      maxBuffer: MAX_GIT_BUFFER_BYTES,
-      env: { ...process.env, ...GIT_NO_PROMPT_ENV },
-    })
-    return {
-      stdout: String(stdout ?? ''),
-      stderr: String(stderr ?? ''),
-      code: 0,
+  return withGitSlot(async () => {
+    try {
+      const { stdout, stderr } = await execFile('git', args, {
+        cwd,
+        timeout,
+        windowsHide: true,
+        maxBuffer: MAX_GIT_BUFFER_BYTES,
+        env: { ...process.env, ...GIT_NO_PROMPT_ENV },
+      })
+      return {
+        stdout: String(stdout ?? ''),
+        stderr: String(stderr ?? ''),
+        code: 0,
+      }
+    } catch (error) {
+      const err = error as {
+        stdout?: string | Buffer
+        stderr?: string | Buffer
+        code?: unknown
+        message?: string
+      }
+      return {
+        stdout: String(err.stdout ?? ''),
+        stderr: String(err.stderr ?? err.message ?? ''),
+        code: typeof err.code === 'number' ? err.code : 1,
+      }
     }
-  } catch (error) {
-    const err = error as {
-      stdout?: string | Buffer
-      stderr?: string | Buffer
-      code?: unknown
-      message?: string
-    }
-    return {
-      stdout: String(err.stdout ?? ''),
-      stderr: String(err.stderr ?? err.message ?? ''),
-      code: typeof err.code === 'number' ? err.code : 1,
-    }
-  }
+  })
 }
 
 async function resolveDirectory(workDir: string): Promise<string> {

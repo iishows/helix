@@ -22,6 +22,7 @@ import * as path from 'node:path'
 import { promisify } from 'node:util'
 import { getCcHahaDir } from '../../utils/envUtils.js'
 import { parseStatus, type WorkspaceFileStatus } from './workspaceService.js'
+import { withGitSlot } from './gitConcurrencyGate.js'
 import {
   isSameOrInsidePathForPlatform,
   normalizeDriveRootPathForPlatform,
@@ -1984,41 +1985,45 @@ export class ReviewService {
     // `collectPatchPaths` validate a filename that does not exist, while
     // `git apply` unquoted it again and wrote to the real file.
     const fullArgs = ['-c', 'core.quotePath=false', ...args]
-    try {
-      const result = await execFile('git', fullArgs, {
-        cwd,
-        timeout: GIT_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: MAX_GIT_BUFFER_BYTES,
-        encoding: 'utf8',
-        env: this.buildGitEnv(),
-      })
-      return { stdout: result.stdout, stderr: result.stderr, code: 0 }
-    } catch (error) {
-      const err = error as NodeJS.ErrnoException & {
-        stdout?: string | Buffer
-        stderr?: string | Buffer
-        code?: number | string
-        killed?: boolean
+    // Share the global git gate so review reads/writes queue behind the same
+    // small window as workspace status instead of spawning unbounded.
+    return withGitSlot(async () => {
+      try {
+        const result = await execFile('git', fullArgs, {
+          cwd,
+          timeout: GIT_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: MAX_GIT_BUFFER_BYTES,
+          encoding: 'utf8',
+          env: this.buildGitEnv(),
+        })
+        return { stdout: result.stdout, stderr: result.stderr, code: 0 }
+      } catch (error) {
+        const err = error as NodeJS.ErrnoException & {
+          stdout?: string | Buffer
+          stderr?: string | Buffer
+          code?: number | string
+          killed?: boolean
+        }
+        // A string `code` is a spawn failure (ENOENT, EACCES); `killed` is the
+        // timeout. Neither is git answering a question.
+        const failedToRun = typeof err.code === 'string' || err.killed === true
+        return {
+          stdout: typeof err.stdout === 'string'
+            ? err.stdout
+            : Buffer.isBuffer(err.stdout)
+              ? err.stdout.toString('utf8')
+              : '',
+          stderr: typeof err.stderr === 'string'
+            ? err.stderr
+            : Buffer.isBuffer(err.stderr)
+              ? err.stderr.toString('utf8')
+              : err.message || '',
+          code: typeof err.code === 'number' ? err.code : 1,
+          ...(failedToRun ? { failedToRun: true } : {}),
+        }
       }
-      // A string `code` is a spawn failure (ENOENT, EACCES); `killed` is the
-      // timeout. Neither is git answering a question.
-      const failedToRun = typeof err.code === 'string' || err.killed === true
-      return {
-        stdout: typeof err.stdout === 'string'
-          ? err.stdout
-          : Buffer.isBuffer(err.stdout)
-            ? err.stdout.toString('utf8')
-            : '',
-        stderr: typeof err.stderr === 'string'
-          ? err.stderr
-          : Buffer.isBuffer(err.stderr)
-            ? err.stderr.toString('utf8')
-            : err.message || '',
-        code: typeof err.code === 'number' ? err.code : 1,
-        ...(failedToRun ? { failedToRun: true } : {}),
-      }
-    }
+    })
   }
 
   /** `lstat`, so the link itself is described rather than what it points at. */

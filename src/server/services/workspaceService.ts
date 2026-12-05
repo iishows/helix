@@ -9,6 +9,7 @@ import type { MessageEntry } from './sessionService.js'
 import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { isWithinRegisteredFilesystemRoot } from './filesystemAccessRoots.js'
+import { withGitSlot } from './gitConcurrencyGate.js'
 import {
   changedWorkspaceWatchEntries,
   createWorkspaceWatchScan,
@@ -348,27 +349,32 @@ export class WorkspaceService {
       }
     }
 
-    const repoInfo = await this.getGitRepoInfo(workDir)
+    // The git repo probe and the two transcript-evidence reads are independent;
+    // run them together. Only the git `status` → `diff` pair downstream has a
+    // real data dependency. Evidence reads are captured as settled results so a
+    // rejection does not abort the parallel batch before the 413 rule below can
+    // drop it.
+    const settled = await Promise.allSettled([
+      this.getGitRepoInfo(workDir),
+      this.getSessionFileChanges(sessionId, workspaceInfo.workspaceRoot),
+      this.getFileHistoryChanges(sessionId, workspaceInfo.workspaceRoot),
+    ])
+    const [repoSettled, sessionSettled, historySettled] = settled
+    if (repoSettled.status === 'rejected') throw repoSettled.reason
+    const repoInfo = repoSettled.value
     // Inside a repository git status is authoritative and recorded session
     // evidence only adds paths git cannot see, so evidence past its viewing
     // budget is dropped. Without git it is the only evidence, and an
     // incomplete record must fail rather than under-report.
-    const sessionEvidence = (changes: Promise<SessionFileChange[]>) => changes.catch((error) => {
-      if (repoInfo.kind === 'ok' && error instanceof ApiError && error.statusCode === 413) return []
-      throw error
-    })
-    const sessionChanges = this.mergeSessionFileChanges(
-      [
-        ...await sessionEvidence(this.getSessionFileChanges(
-          sessionId,
-          workspaceInfo.workspaceRoot,
-        )),
-        ...await sessionEvidence(this.getFileHistoryChanges(
-          sessionId,
-          workspaceInfo.workspaceRoot,
-        )),
-      ],
-    )
+    const sessionEvidence = (result: PromiseSettledResult<SessionFileChange[]>): SessionFileChange[] => {
+      if (result.status === 'fulfilled') return result.value
+      if (repoInfo.kind === 'ok' && result.reason instanceof ApiError && result.reason.statusCode === 413) return []
+      throw result.reason
+    }
+    const sessionChanges = this.mergeSessionFileChanges([
+      ...sessionEvidence(sessionSettled),
+      ...sessionEvidence(historySettled),
+    ])
 
     if (repoInfo.kind === 'not_git_repo') {
       sessionChanges.sort((a, b) => a.path.localeCompare(b.path))
@@ -1729,7 +1735,12 @@ export class WorkspaceService {
   }
 
   private async getGitRepoInfo(workDir: string): Promise<GitRepoInfo> {
-    const rootResult = await this.runGit(workDir, ['rev-parse', '--show-toplevel'])
+    // The branch name does not depend on the toplevel path, so both rev-parse
+    // calls run together instead of serially spawning two git processes.
+    const [rootResult, branchResult] = await Promise.all([
+      this.runGit(workDir, ['rev-parse', '--show-toplevel']),
+      this.runGit(workDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    ])
 
     if (rootResult.code !== 0) {
       const stderr = rootResult.stderr.trim()
@@ -1760,11 +1771,6 @@ export class WorkspaceService {
         ),
       }
     }
-    const branchResult = await this.runGit(workDir, [
-      'rev-parse',
-      '--abbrev-ref',
-      'HEAD',
-    ])
 
     return {
       kind: 'ok',
@@ -2026,43 +2032,47 @@ export class WorkspaceService {
     workDir: string,
     args: string[],
   ): Promise<GitCommandResult> {
-    try {
-      const result = await execFile('git', args, {
-        cwd: workDir,
-        timeout: GIT_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: MAX_GIT_BUFFER_BYTES,
-        encoding: 'utf8',
-      })
+    // One global slot per git process keeps a burst of concurrent workspace
+    // reads from spawning dozens of git at once and starving each other.
+    return withGitSlot(async () => {
+      try {
+        const result = await execFile('git', args, {
+          cwd: workDir,
+          timeout: GIT_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: MAX_GIT_BUFFER_BYTES,
+          encoding: 'utf8',
+        })
 
-      return {
-        stdout: result.stdout,
-        stderr: result.stderr,
-        code: 0,
-      }
-    } catch (error) {
-      const err = error as NodeJS.ErrnoException & {
-        stdout?: string | Buffer
-        stderr?: string | Buffer
-        code?: number | string
-      }
+        return {
+          stdout: result.stdout,
+          stderr: result.stderr,
+          code: 0,
+        }
+      } catch (error) {
+        const err = error as NodeJS.ErrnoException & {
+          stdout?: string | Buffer
+          stderr?: string | Buffer
+          code?: number | string
+        }
 
-      return {
-        stdout:
-          typeof err.stdout === 'string'
-            ? err.stdout
-            : Buffer.isBuffer(err.stdout)
-              ? err.stdout.toString('utf8')
-              : '',
-        stderr:
-          typeof err.stderr === 'string'
-            ? err.stderr
-            : Buffer.isBuffer(err.stderr)
-              ? err.stderr.toString('utf8')
-              : '',
-        code: typeof err.code === 'number' ? err.code : 1,
+        return {
+          stdout:
+            typeof err.stdout === 'string'
+              ? err.stdout
+              : Buffer.isBuffer(err.stdout)
+                ? err.stdout.toString('utf8')
+                : '',
+          stderr:
+            typeof err.stderr === 'string'
+              ? err.stderr
+              : Buffer.isBuffer(err.stderr)
+                ? err.stderr.toString('utf8')
+                : '',
+          code: typeof err.code === 'number' ? err.code : 1,
+        }
       }
-    }
+    })
   }
 
   private async buildUntrackedDiff(

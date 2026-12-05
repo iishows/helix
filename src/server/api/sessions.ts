@@ -42,6 +42,7 @@ import {
   listLiveSessionActivity,
 } from '../ws/handler.js'
 import { listSkillSlashCommands, type SkillSlashCommand } from './skills.js'
+import { withGitSlot } from '../services/gitConcurrencyGate.js'
 import { WorkspaceService, type WorkspaceRawFile } from '../services/workspaceService.js'
 import { ReviewService, type ReviewSource } from '../services/reviewService.js'
 import {
@@ -1526,39 +1527,43 @@ function getGitInfoCommandTimeoutMs(): number {
 }
 
 async function runGitInfoCommand(workDir: string, args: string[]): Promise<string | null> {
-  let proc: Bun.Subprocess<'ignore', 'pipe', 'ignore'> | null = null
-  let timeout: ReturnType<typeof setTimeout> | null = null
+  // Hold a gate slot for the whole process lifetime, not just spawn, so bursts
+  // of concurrent git-info polls are serialized into small waves.
+  return withGitSlot(async () => {
+    let proc: Bun.Subprocess<'ignore', 'pipe', 'ignore'> | null = null
+    let timeout: ReturnType<typeof setTimeout> | null = null
 
-  try {
-    proc = Bun.spawn(['git', ...args], {
-      cwd: workDir,
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'ignore',
-      windowsHide: true,
-    })
+    try {
+      proc = Bun.spawn(['git', ...args], {
+        cwd: workDir,
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'ignore',
+        windowsHide: true,
+      })
 
-    const output = new Response(proc.stdout).text()
-      .then(async (text) => (await proc!.exited) === 0 ? text.trim() : null)
-      .catch(() => null)
+      const output = new Response(proc.stdout).text()
+        .then(async (text) => (await proc!.exited) === 0 ? text.trim() : null)
+        .catch(() => null)
 
-    const timedOut = new Promise<null>((resolve) => {
-      timeout = setTimeout(() => {
-        try {
-          proc?.kill()
-        } catch {
-          // Process may already have exited.
-        }
-        resolve(null)
-      }, getGitInfoCommandTimeoutMs())
-    })
+      const timedOut = new Promise<null>((resolve) => {
+        timeout = setTimeout(() => {
+          try {
+            proc?.kill()
+          } catch {
+            // Process may already have exited.
+          }
+          resolve(null)
+        }, getGitInfoCommandTimeoutMs())
+      })
 
-    return await Promise.race([output, timedOut])
-  } catch {
-    return null
-  } finally {
-    if (timeout) clearTimeout(timeout)
-  }
+      return await Promise.race([output, timedOut])
+    } catch {
+      return null
+    } finally {
+      if (timeout) clearTimeout(timeout)
+    }
+  })
 }
 
 function repoNameFromRemote(remote: string | null): string {
