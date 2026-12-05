@@ -200,9 +200,33 @@ export async function handleSessionsApi(
       return await createSessionRepositoryBranch(req)
     }
 
+    // Special collection route: /api/sessions/archived (list archived sessions)
+    if (sessionId === 'archived') {
+      if (req.method !== 'GET') return methodNotAllowed(req)
+      return Response.json({ sessions: await sessionService.listArchivedSessions() })
+    }
+
     // -----------------------------------------------------------------------
     // Sub-resource routes: /api/sessions/:id/messages
     // -----------------------------------------------------------------------
+    // Archive lifecycle: /api/sessions/:id/archive (POST), /restore (POST),
+    // /archived (DELETE permanently). Kept as sub-resources so they never collide
+    // with the /api/sessions/archived collection route below.
+    if (subResource === 'archive') {
+      if (req.method !== 'POST') return methodNotAllowed(req)
+      return Response.json({ meta: await sessionService.archiveSession(sessionId) })
+    }
+    if (subResource === 'restore') {
+      if (req.method !== 'POST') return methodNotAllowed(req)
+      await sessionService.restoreArchivedSession(sessionId)
+      return Response.json({ ok: true })
+    }
+    if (subResource === 'archived') {
+      if (req.method !== 'DELETE') return methodNotAllowed(req)
+      await sessionService.deleteArchivedSession(sessionId)
+      return Response.json({ ok: true })
+    }
+
     if (subResource === 'summary') {
       if (req.method !== 'GET') {
         return Response.json(
@@ -474,6 +498,13 @@ export async function handleSessionsApi(
 // ============================================================================
 // Handler implementations
 // ============================================================================
+
+function methodNotAllowed(req: Request): Response {
+  return Response.json(
+    { error: 'METHOD_NOT_ALLOWED', message: `Method ${req.method} not allowed` },
+    { status: 405 },
+  )
+}
 
 async function listSessions(req: Request, url: URL): Promise<Response> {
   const project = url.searchParams.get('project') || undefined

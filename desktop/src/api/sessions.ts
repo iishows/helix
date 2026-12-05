@@ -20,6 +20,19 @@ import type { TraceCallRecord, TraceSession } from '../types/trace'
 const HISTORY_FULL_STITCH_MAX_BYTES = 8 * 1024 * 1024
 const HISTORY_FULL_STITCH_MAX_PAGES = 40
 
+/** Metadata for a session moved out of the normal list into the archive. */
+export type ArchivedSessionMeta = {
+  sessionId: string
+  title: string | null
+  projectDir: string
+  workDir: string | null
+  messageCount: number
+  modifiedAt: string
+  transcriptBytes: number
+  hasFileHistory: boolean
+  archivedAt: string
+}
+
 export type SessionsResponse = {
   sessions: SessionListItem[]
   total: number
@@ -593,6 +606,24 @@ export const sessionsApi = {
 
   batchDelete(sessionIds: string[]) {
     return api.post<BatchDeleteSessionsResponse>('/api/sessions/batch-delete', { sessionIds })
+  },
+
+  // Archive lifecycle. Archiving moves the session out of the normal list (and
+  // out of every per-scan cost) without deleting it; restore brings it back.
+  archive(sessionId: string) {
+    return api.post<{ meta: ArchivedSessionMeta }>(`/api/sessions/${sessionId}/archive`, {})
+  },
+
+  listArchived() {
+    return api.get<{ sessions: ArchivedSessionMeta[] }>('/api/sessions/archived')
+  },
+
+  restoreArchived(sessionId: string) {
+    return api.post<{ ok: true }>(`/api/sessions/${sessionId}/restore`, {})
+  },
+
+  deleteArchived(sessionId: string) {
+    return api.delete<{ ok: true }>(`/api/sessions/${sessionId}/archived`)
   },
 
   rename(sessionId: string, title: string) {

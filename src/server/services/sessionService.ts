@@ -205,6 +205,20 @@ export type SessionLaunchInfo = {
 
 type ProviderContextWindowHint = Pick<SessionLaunchInfo, 'runtimeProviderId' | 'runtimeModelId'>
 
+/** Metadata stored beside an archived session so the archived list can render
+ * without re-reading the transcript. */
+export type ArchivedSessionMeta = {
+  sessionId: string
+  title: string | null
+  projectDir: string
+  workDir: string | null
+  messageCount: number
+  modifiedAt: string
+  transcriptBytes: number
+  hasFileHistory: boolean
+  archivedAt: string
+}
+
 export type SessionInspectionTranscriptSnapshot = {
   launchInfo: SessionLaunchInfo
   metadata: TranscriptMetadataSnapshot
@@ -4884,6 +4898,150 @@ export class SessionService {
     this.privateTitles.delete(this.memorySessionKey(sessionId))
     if (found) this.sessionListSummaryCache.delete(found.filePath)
     this.invalidateSessionListCache()
+  }
+
+  // --------------------------------------------------------------------------
+  // Session archiving
+  //
+  // Archiving moves a session's transcript (and its file-history directory) out
+  // of projects/ into <config>/cc-haha/archived-sessions/<sessionId>/, writing a
+  // meta.json so the archived list can show title/size/time without re-reading
+  // the transcript. Archived sessions therefore disappear from the normal list
+  // (discoverSessionFiles only scans projects/) and from any per-scan cost, while
+  // staying fully recoverable. Restore moves both back. Delete removes both.
+  // --------------------------------------------------------------------------
+
+  private getArchivedSessionsDir(): string {
+    return path.join(this.getConfigDir(), 'cc-haha', 'archived-sessions')
+  }
+
+  private archivedSessionDir(sessionId: string): string {
+    if (!this.isValidSessionId(sessionId)) throw ApiError.badRequest('Invalid session id')
+    return path.join(this.getArchivedSessionsDir(), sessionId)
+  }
+
+  async archiveSession(sessionId: string): Promise<ArchivedSessionMeta> {
+    const found = await this.findSessionFile(sessionId)
+    if (!found) throw ApiError.notFound(`Session not found: ${sessionId}`)
+    const destDir = this.archivedSessionDir(sessionId)
+    // If an earlier archive of this id exists, clear it so the move is fresh.
+    await fs.rm(destDir, { recursive: true, force: true }).catch(() => undefined)
+    await fs.mkdir(destDir, { recursive: true })
+
+    const stat = await fs.stat(found.filePath)
+    // Best-effort title/launch info from the projection; never block the archive.
+    const projection = await this.getMetadataProjection(found.filePath, found.projectDir).catch(() => null)
+    const transcriptName = 'transcript.jsonl'
+    await fs.rename(found.filePath, path.join(destDir, transcriptName)).catch(async (error) => {
+      // Cross-device rename can fail; fall back to copy + unlink.
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+      await fs.copyFile(found.filePath, path.join(destDir, transcriptName))
+      await fs.unlink(found.filePath)
+    })
+
+    // Move the matching file-history directory, if any.
+    const fileHistorySource = path.join(this.getConfigDir(), 'file-history', sessionId)
+    const fileHistoryArchived = await fs.rename(fileHistorySource, path.join(destDir, 'file-history'))
+      .then(() => true)
+      .catch(async (error) => {
+        if ((error as NodeJS.ErrnoException).code === 'EXDEV') {
+          await fs.cp(fileHistorySource, path.join(destDir, 'file-history'), { recursive: true }).catch(() => undefined)
+          await fs.rm(fileHistorySource, { recursive: true, force: true }).catch(() => undefined)
+          return true
+        }
+        return false
+      })
+
+    const meta: ArchivedSessionMeta = {
+      sessionId,
+      title: projection?.summary.title ?? null,
+      projectDir: found.projectDir,
+      workDir: projection?.summary.workDir ?? null,
+      messageCount: projection?.summary.messageCount ?? 0,
+      modifiedAt: projection?.summary.modifiedAt ?? stat.mtime.toISOString(),
+      transcriptBytes: stat.size,
+      hasFileHistory: fileHistoryArchived,
+      archivedAt: new Date().toISOString(),
+    }
+    await fs.writeFile(path.join(destDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf-8')
+
+    this.knownSessionKeys.delete(this.memorySessionKey(sessionId))
+    this.memoryLaunchInfo.delete(this.memorySessionKey(sessionId))
+    this.privateTitles.delete(this.memorySessionKey(sessionId))
+    this.sessionListSummaryCache.delete(found.filePath)
+    this.invalidateSessionListCache()
+    return meta
+  }
+
+  async listArchivedSessions(): Promise<ArchivedSessionMeta[]> {
+    const root = this.getArchivedSessionsDir()
+    let entries: string[]
+    try {
+      entries = await fs.readdir(root)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    const metas: ArchivedSessionMeta[] = []
+    for (const sessionId of entries) {
+      if (!this.isValidSessionId(sessionId)) continue
+      const dir = path.join(root, sessionId)
+      try {
+        const raw = await fs.readFile(path.join(dir, 'meta.json'), 'utf-8')
+        const parsed = JSON.parse(raw) as ArchivedSessionMeta
+        if (parsed && typeof parsed === 'object' && parsed.sessionId === sessionId) metas.push(parsed)
+      } catch {
+        // A directory without a valid meta.json is not a managed archive; skip.
+      }
+    }
+    metas.sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt))
+    return metas
+  }
+
+  async restoreArchivedSession(sessionId: string): Promise<void> {
+    const dir = this.archivedSessionDir(sessionId)
+    const transcriptPath = path.join(dir, 'transcript.jsonl')
+    let meta: ArchivedSessionMeta
+    try {
+      meta = JSON.parse(await fs.readFile(path.join(dir, 'meta.json'), 'utf-8')) as ArchivedSessionMeta
+    } catch {
+      throw ApiError.notFound(`Archived session not found: ${sessionId}`)
+    }
+    const projectDir = meta.projectDir
+    if (!projectDir || projectDir.includes('/') || projectDir.includes('\\')) {
+      throw ApiError.internal('Archived session is missing a valid project directory')
+    }
+    const projectsDir = this.getProjectsDir()
+    const destProjectDir = path.join(projectsDir, projectDir)
+    await fs.mkdir(destProjectDir, { recursive: true })
+    const destTranscript = path.join(destProjectDir, `${sessionId}.jsonl`)
+
+    await fs.rename(transcriptPath, destTranscript).catch(async (error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+      await fs.copyFile(transcriptPath, destTranscript)
+      await fs.unlink(transcriptPath)
+    })
+
+    const archivedFileHistory = path.join(dir, 'file-history')
+    await fs.rename(archivedFileHistory, path.join(this.getConfigDir(), 'file-history', sessionId)).catch(async (error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+      await fs.cp(archivedFileHistory, path.join(this.getConfigDir(), 'file-history', sessionId), { recursive: true }).catch(() => undefined)
+      await fs.rm(archivedFileHistory, { recursive: true, force: true }).catch(() => undefined)
+    })
+
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    this.invalidateSessionListCache()
+  }
+
+  async deleteArchivedSession(sessionId: string): Promise<void> {
+    const dir = this.archivedSessionDir(sessionId)
+    try {
+      await fs.stat(dir)
+    } catch {
+      throw ApiError.notFound(`Archived session not found: ${sessionId}`)
+    }
+    await fs.rm(dir, { recursive: true, force: true })
   }
 
   async deleteSessions(sessionIds: string[]): Promise<DeleteSessionsResult> {

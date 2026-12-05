@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { Bell, CalendarClock, Check, ChevronRight, Clock, Ellipsis, Folder, FolderOpen, FolderPlus, GitBranch, ListChecks, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings, SquarePen, Store, X } from 'lucide-react'
+import { Archive, Bell, CalendarClock, Check, ChevronRight, Clock, Ellipsis, Folder, FolderOpen, FolderPlus, GitBranch, ListChecks, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings, SquarePen, Store, X } from 'lucide-react'
 import { releaseWorkspaceSession } from '../../lib/workspace/releaseSession'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useUIStore } from '../../stores/uiStore'
@@ -16,6 +16,7 @@ import { GlobalSearchModal } from '../search/GlobalSearchModal'
 import { FindInPageModal } from '../search/FindInPageModal'
 import { ProjectEditorModal, type ProjectEditorSubmission } from './ProjectEditorModal'
 import { ProfileManager } from '../profile/ProfileManager'
+import { ArchivedSessionsPanel } from '../settings/ArchivedSessionsPanel'
 import { ProfileAvatar } from '../profile/ProfileAvatar'
 import { SidebarTaskList } from './SidebarTaskList'
 import { SIDEBAR_PROJECT_SESSION_PREVIEW_LIMIT } from '../../lib/sessionListPagination'
@@ -140,6 +141,7 @@ export function Sidebar({
   const fetchSessions = useSessionStore((s) => s.fetchSessions)
   const deleteSession = useSessionStore((s) => s.deleteSession)
   const deleteSessions = useSessionStore((s) => s.deleteSessions)
+  const archiveSession = useSessionStore((s) => s.archiveSession)
   const isBatchMode = useSessionStore((s) => s.isBatchMode)
   const selectedSessionIds = useSessionStore((s) => s.selectedSessionIds)
   const enterBatchMode = useSessionStore((s) => s.enterBatchMode)
@@ -178,6 +180,7 @@ export function Sidebar({
   const [projectHeaderSubmenu, setProjectHeaderSubmenu] = useState<{ type: 'organize' | 'sort'; x: number; y: number } | null>(null)
   const [pendingDeleteSessionId, setPendingDeleteSessionId] = useState<string | null>(null)
   const [profileManagerOpen, setProfileManagerOpen] = useState(false)
+  const [archivedPanelOpen, setArchivedPanelOpen] = useState(false)
   const [pendingBatchDeleteSessionIds, setPendingBatchDeleteSessionIds] = useState<string[] | null>(null)
   const [isBatchDeleting, setIsBatchDeleting] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -1498,6 +1501,16 @@ export function Sidebar({
           >
             {t('sidebar.settings')}
           </NavItem>
+          <button
+            type="button"
+            data-testid="sidebar-archived-button"
+            aria-label={t('sidebar.archived.title')}
+            title={t('sidebar.archived.title')}
+            onClick={() => setArchivedPanelOpen(true)}
+            className={`flex shrink-0 items-center gap-1 rounded-[var(--radius-md)] p-1.5 hover:bg-[var(--color-surface-container)] ${expanded ? 'ml-1' : ''}`}
+          >
+            <Archive size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+          </button>
           </div>
           <button
             type="button"
@@ -1534,6 +1547,16 @@ export function Sidebar({
             className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
           >
             {t('common.rename')}
+          </button>
+          <button
+            onClick={() => {
+              const id = contextMenu.id
+              setContextMenu(null)
+              void archiveSession(id).catch((error) => console.error(`[Sidebar] Failed to archive session: ${error}`))
+            }}
+            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+          >
+            {t('sidebar.session.archive')}
           </button>
           <button
             onClick={() => handleDelete(contextMenu.id)}
@@ -1717,6 +1740,7 @@ export function Sidebar({
       <GlobalSearchModal open={activeModal === 'globalSearch'} onClose={closeModal} />
       <FindInPageModal open={activeModal === 'findInPage'} onClose={closeModal} />
       <ProfileManager open={profileManagerOpen} onClose={() => setProfileManagerOpen(false)} />
+      <ArchivedSessionsPanel open={archivedPanelOpen} onClose={() => setArchivedPanelOpen(false)} />
     </aside>
   )
 }

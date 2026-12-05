@@ -69,6 +69,7 @@ type SessionStore = {
   ) => Promise<BranchSessionResult>
   deleteSession: (id: string) => Promise<void>
   deleteSessions: (ids: string[]) => Promise<BatchDeleteSessionsResponse>
+  archiveSession: (id: string) => Promise<void>
   enterBatchMode: () => void
   exitBatchMode: () => void
   toggleSessionSelected: (id: string) => void
@@ -392,6 +393,28 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     invalidateRecentProjectsCache()
     useSessionRuntimeStore.getState().clearSelection(id)
     excludeDeletedProjectSessions([id])
+    set((s) => ({
+      sessions: s.sessions.filter((session) => session.id !== id),
+      historicalSessionIds: removeIdsFromSet(s.historicalSessionIds, [id]),
+      recentSessionIds: removeIdsFromSet(s.recentSessionIds, [id]),
+      projectHistory: removeProjectHistorySessionIds(s.projectHistory, [id]),
+      activeSessionId: s.activeSessionId === id ? null : s.activeSessionId,
+      selectedSessionIds: removeIdsFromSet(s.selectedSessionIds, [id]),
+      sessionListRequestId: ++fetchSessionsRequestId,
+      isLoading: false,
+    }))
+  },
+
+  // Archive behaves like delete from the live list's point of view: the session
+  // leaves the list and its per-scan cost, but the transcript stays recoverable.
+  archiveSession: async (id: string) => {
+    await sessionsApi.archive(id)
+    releaseWorkspaceSession(id)
+    useTabStore.getState().markSessionsDeleted([id])
+    pendingCreatedSessionIds.delete(id)
+    pendingSessionTitles.delete(id)
+    invalidateRecentProjectsCache()
+    useSessionRuntimeStore.getState().clearSelection(id)
     set((s) => ({
       sessions: s.sessions.filter((session) => session.id !== id),
       historicalSessionIds: removeIdsFromSet(s.historicalSessionIds, [id]),
