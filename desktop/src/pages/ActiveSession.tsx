@@ -63,6 +63,7 @@ import type { SessionListItem } from '../types/session'
 import type { ActiveGoalState, TokenUsage } from '../types/chat'
 import type { TeamMember } from '../types/team'
 import { useWorkspaceAdaptiveLayout } from '@/hooks/useWorkspaceAdaptiveLayout'
+import { isDocumentVisible } from '../hooks/useSessionListAutoRefresh'
 import { useMobileViewport } from '../hooks/useMobileViewport'
 import { useWorkspaceShortcuts } from '../hooks/useWorkspaceShortcuts'
 import { useWorkspaceFocusReturn } from '../hooks/useWorkspaceFocusReturn'
@@ -521,6 +522,9 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     void fetchSessionTasks(activeTabId)
 
     const timer = setInterval(() => {
+      // The desktop window can sit in the background with many sessions open;
+      // polling hidden tabs just adds to the server's request queue.
+      if (!isDocumentVisible()) return
       void fetchSessionTasks(activeTabId)
     }, TASK_POLL_INTERVAL_MS)
 

@@ -87,7 +87,12 @@ export function useSessionDelegationSync(sessionId: string | null | undefined): 
     if (!sessionId) return
     const { refresh } = useSessionDelegationStore.getState()
     void refresh(sessionId)
-    const timer = window.setInterval(() => void refresh(sessionId), 2000)
+    const timer = window.setInterval(() => {
+      // Skip while the window is hidden: background desktop tabs should not keep
+      // hammering the single-threaded server with delegation polls.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void refresh(sessionId)
+    }, 2000)
     return () => window.clearInterval(timer)
   }, [sessionId])
 }

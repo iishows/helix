@@ -1703,6 +1703,8 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
         get().stopMemberPolling()
         return
       }
+      // Don't poll the single-threaded server while the window is in the background.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void get().refreshMemberSession(sessionId)
     }, MEMBER_POLL_INTERVAL_MS)
   },

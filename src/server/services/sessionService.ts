@@ -682,6 +682,10 @@ function compareIndexedListRows(left: IndexedSessionRow, right: IndexedSessionRo
 
 const DEFAULT_SESSION_LIST_CACHE_MAX_ENTRIES = 16
 const DEFAULT_SESSION_LIST_SUMMARY_CACHE_MAX_ENTRIES = 20_000
+// Cache canonical (realpath'd) project roots across preview/list hydration so a
+// poll that hydrates dozens of rows does not re-run fs.realpath for each one.
+const PROJECT_PATH_CANONICAL_TTL_MS = 60_000
+const PROJECT_PATH_CANONICAL_MAX_ENTRIES = 2_000
 
 // getSessionLaunchInfo reads launch state from the head for transcripts above this
 // size instead of streaming the whole file. A full metadata projection on a
@@ -876,6 +880,13 @@ export class SessionService {
   private readonly sessionListSummaryRequests = new Map<string, Promise<SessionListSummary>>()
   private activeSessionListCacheScope: string | null = null
   private readonly projectHistory: ProjectSessionHistory
+  // Resolving projectsDir through fs.realpath on every hydrated row is a hot
+  // cost during sidebar previews / list polls: the directory is constant for a
+  // given config scope, yet each row re-resolves it. Cache it per scope.
+  private projectsDirRealpath: { scope: string; path: Promise<string> } | null = null
+  // fs.realpath per row during list/preview hydration is a hot syscall; the
+  // canonical form of a project path is stable for minutes. Memoize briefly.
+  private readonly projectPathCanonicalCache = new Map<string, { value: string; expiresAt: number }>()
 
   constructor(
     localIndexGateway: LocalIndexGateway = localIndexCoordinator,
@@ -914,7 +925,7 @@ export class SessionService {
       hydrate: async (row) => {
         try {
           await this.validateIndexedTranscriptPath(
-            row.transcriptPath, row.projectPath, row.id, await fs.realpath(this.getProjectsDir()),
+            row.transcriptPath, row.projectPath, row.id, await this.getProjectsDirRealpath(),
           )
           return await this.hydrateIndexedSession(row)
         } catch (error) {
@@ -1282,6 +1293,17 @@ export class SessionService {
 
   private getProjectsDir(): string {
     return path.join(this.getConfigDir(), 'projects')
+  }
+
+  /** Realpath of projectsDir, memoized per config scope. Falls back to the
+   *  unresolved path when the directory does not exist yet (first run). */
+  private getProjectsDirRealpath(): Promise<string> {
+    const scope = this.getConfigDir()
+    if (this.projectsDirRealpath?.scope === scope) return this.projectsDirRealpath.path
+    const dir = this.getProjectsDir()
+    const promise = fs.realpath(dir).catch(() => dir)
+    this.projectsDirRealpath = { scope, path: promise }
+    return promise
   }
 
   /**
@@ -2049,11 +2071,21 @@ export class SessionService {
   }
 
   private async canonicalizeProjectPath(projectPath: string): Promise<string> {
+    const now = this.now()
+    const cached = this.projectPathCanonicalCache.get(projectPath)
+    if (cached && cached.expiresAt > now) return cached.value
+    let value: string
     try {
-      return normalizeDriveRootPathForPlatform(await fs.realpath(projectPath)).normalize('NFC')
+      value = normalizeDriveRootPathForPlatform(await fs.realpath(projectPath)).normalize('NFC')
     } catch {
-      return projectPath.normalize('NFC')
+      value = projectPath.normalize('NFC')
     }
+    this.projectPathCanonicalCache.delete(projectPath)
+    this.projectPathCanonicalCache.set(projectPath, { value, expiresAt: now + PROJECT_PATH_CANONICAL_TTL_MS })
+    while (this.projectPathCanonicalCache.size > PROJECT_PATH_CANONICAL_MAX_ENTRIES) {
+      this.projectPathCanonicalCache.delete(this.projectPathCanonicalCache.keys().next().value!)
+    }
+    return value
   }
 
   private countTranscriptMessages(entries: RawEntry[]): number {
@@ -2964,7 +2996,7 @@ export class SessionService {
           this.markIndexReadFailure()
         } else {
           const projectsRoot = indexedMatches.length > 0
-            ? await fs.realpath(this.getProjectsDir())
+            ? await this.getProjectsDirRealpath()
             : null
           const hydratedMatches: Array<SessionFileMatch & { mtimeMs: number }> = []
           let hydrationFailed = false
@@ -3939,7 +3971,7 @@ export class SessionService {
 
       const sessions: SessionListItem[] = []
       const pathExists = this.createCachedPathExists()
-      const projectsRoot = await fs.realpath(this.getProjectsDir())
+      const projectsRoot = await this.getProjectsDirRealpath()
       for (const row of indexedPage.sessions) {
         try {
           await this.validateIndexedTranscriptPath(
@@ -4009,7 +4041,7 @@ export class SessionService {
       const limit = options?.limit ?? 50
       const sessions: SessionListItem[] = []
       const pathExists = this.createCachedPathExists()
-      const projectsRoot = await fs.realpath(this.getProjectsDir())
+      const projectsRoot = await this.getProjectsDirRealpath()
       for (const row of rows.slice(offset, offset + limit)) {
         try {
           await this.validateIndexedTranscriptPath(row.transcriptPath, row.projectPath, row.id, projectsRoot)

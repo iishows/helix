@@ -63,7 +63,10 @@ export function AgentTeamsPlanCard({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     void refresh(sessionId)
-    const interval = window.setInterval(() => void refresh(sessionId), 2000)
+    const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void refresh(sessionId)
+    }, 2000)
     return () => window.clearInterval(interval)
   }, [refresh, sessionId])
 

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
 import { sessionCollaborationApi, type SessionDelegationSnapshot } from '@/api/sessionCollaboration'
-import { EMPTY_DELEGATED_SESSION_ROWS, useSessionDelegationStore } from './sessionDelegationStore'
+import { EMPTY_DELEGATED_SESSION_ROWS, useSessionDelegationStore, useSessionDelegationSync } from './sessionDelegationStore'
 
 vi.mock('@/api/sessionCollaboration', () => ({ sessionCollaborationApi: { get: vi.fn() } }))
 
@@ -73,4 +74,29 @@ it('keeps the last snapshot when a poll fails and shares one empty array for ses
   const entry = useSessionDelegationStore.getState().bySession.parent!
   expect(entry.error).toBe('offline')
   expect(entry.rows.map(row => row.title)).toEqual(['A'])
+})
+
+it('skips the 2s delegation poll while the window is hidden', async () => {
+  vi.useFakeTimers()
+  const originalVisibility = document.visibilityState
+  try {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    vi.mocked(sessionCollaborationApi.get).mockResolvedValue(snapshot('running'))
+
+    renderHook(() => useSessionDelegationSync('parent'))
+    // The initial refresh still fires once on mount.
+    expect(sessionCollaborationApi.get).toHaveBeenCalledTimes(1)
+
+    await act(async () => { vi.advanceTimersByTime(4000) })
+    // Hidden window must not poll again.
+    expect(sessionCollaborationApi.get).toHaveBeenCalledTimes(1)
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    // Visible again → polling resumes.
+    expect(sessionCollaborationApi.get).toHaveBeenCalledTimes(2)
+  } finally {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => originalVisibility })
+    vi.useRealTimers()
+  }
 })

@@ -2402,6 +2402,56 @@ describe('ActiveSession task polling', () => {
     useCLITaskStore.setState(originalCliTaskState)
   })
 
+  it('pauses CLI task polling while the document is hidden', async () => {
+    vi.useFakeTimers()
+    const originalVisibility = document.visibilityState
+    const sessionId = 'hidden-polling-session'
+    const originalCliTaskState = useCLITaskStore.getState()
+    const fetchSessionTasks = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    try {
+      useCLITaskStore.setState({ sessionId, tasks: [], fetchSessionTasks })
+      useSessionStore.setState({
+        sessions: [{
+          id: sessionId, title: 'Hidden', createdAt: '2026-04-10T00:00:00.000Z',
+          modifiedAt: '2026-04-10T00:00:00.000Z', messageCount: 1,
+          projectPath: '', workDir: null, workDirExists: true,
+        }],
+        activeSessionId: sessionId, isLoading: false, error: null,
+      })
+      useTabStore.setState({
+        tabs: [{ sessionId, title: 'Hidden', type: 'session', status: 'idle' }],
+        activeTabId: sessionId,
+      })
+      useChatStore.setState({
+        sessions: {
+          [sessionId]: {
+            messages: [], chatState: 'thinking', connectionState: 'connected',
+            streamingText: '', streamingToolInput: '', activeToolUseId: null, activeToolName: null,
+            activeThinkingId: null, pendingPermission: null, pendingComputerUsePermission: null,
+            tokenUsage: { input_tokens: 0, output_tokens: 0 }, streamingResponseChars: 0,
+            elapsedSeconds: 0, statusVerb: '', slashCommands: [], agentTaskNotifications: {},
+            elapsedTimer: null,
+          },
+        },
+      })
+
+      const { unmount } = render(<ActiveSession />)
+      const callsAfterMount = fetchSessionTasks.mock.calls.filter(([id]) => id === sessionId).length
+      expect(callsAfterMount).toBeGreaterThan(0)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(3200) })
+      // Hidden document must not add interval polls beyond the mount-time fetches.
+      expect(fetchSessionTasks.mock.calls.filter(([id]) => id === sessionId)).toHaveLength(callsAfterMount)
+
+      unmount()
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => originalVisibility })
+      useCLITaskStore.setState(originalCliTaskState)
+      vi.useRealTimers()
+    }
+  })
+
   it('renders the workspace panel to the right of chat and supports resizing', () => {
     const sessionId = 'workspace-session'
 
