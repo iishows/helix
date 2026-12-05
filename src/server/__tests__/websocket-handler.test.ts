@@ -16,6 +16,8 @@ import {
   handleWebSocket,
   stopSessionTurn,
   __registerPendingSessionStartupForTests,
+  __withCliStartupGateForTests,
+  __getCliStartupGateStatsForTests,
   translateCliMessage,
   type WebSocketData,
 } from '../ws/handler.js'
@@ -173,6 +175,35 @@ describe('translateCliMessage usage mapping', () => {
       description: 'list files',
       displayName: 'researcher',
     }])
+  })
+})
+
+describe('WebSocket handler CLI startup concurrency gate', () => {
+  afterEach(() => {
+    __resetWebSocketHandlerStateForTests()
+  })
+
+  it('caps concurrent startup runs and releases the slot to queued waiters', async () => {
+    const started: number[] = []
+    let released = 0
+    const makeTask = () => __withCliStartupGateForTests(async () => {
+      started.push(started.length)
+      await new Promise<void>(resolve => setTimeout(resolve, 10))
+      released += 1
+      return 'done'
+    })
+
+    // Six starts at once; only CLI_STARTUP_MAX_CONCURRENT (2) may be in flight.
+    const tasks = Array.from({ length: 6 }, () => makeTask())
+    await Promise.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(__getCliStartupGateStatsForTests().active).toBeLessThanOrEqual(2)
+    expect(__getCliStartupGateStatsForTests().waiting).toBeGreaterThan(0)
+
+    await Promise.all(tasks)
+    expect(released).toBe(6)
+    // All slots released once the queue drains.
+    expect(__getCliStartupGateStatsForTests()).toEqual({ active: 0, waiting: 0 })
   })
 })
 

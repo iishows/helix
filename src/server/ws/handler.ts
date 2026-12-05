@@ -614,6 +614,28 @@ const runtimeTransitionPromises = new Map<string, Promise<void>>()
 const sessionStartupPromises = new Map<string, Promise<void>>()
 const runtimeOverrideVersions = new Map<string, number>()
 const sessionStartupRuntimeVersions = new Map<string, number>()
+// Spawning CLIs is expensive (process + SDK handshake + transcript load). When
+// several sessions restore at once on startup, unbounded parallel spawns stall
+// the single-threaded server. Cap how many startSession calls run concurrently;
+// the rest queue FIFO. Prewarm starts are lighter, but sharing one small gate
+// keeps the burst bounded without serializing the whole app.
+const CLI_STARTUP_MAX_CONCURRENT = 2
+let cliStartupActive = 0
+const cliStartupWaiters: Array<() => void> = []
+async function withCliStartupGate<T>(run: () => Promise<T>): Promise<T> {
+  if (cliStartupActive >= CLI_STARTUP_MAX_CONCURRENT) {
+    await new Promise<void>((resolve) => cliStartupWaiters.push(resolve))
+  } else {
+    cliStartupActive += 1
+  }
+  try {
+    return await run()
+  } finally {
+    const next = cliStartupWaiters.shift()
+    if (next) next()  // Hand the slot to the next waiter without dropping the count.
+    else cliStartupActive -= 1
+  }
+}
 const lastResolvedStartupWorkDirs = new Map<string, string>()
 const prewarmPendingSessions = new Set<string>()
 const prewarmedSessions = new Set<string>()
@@ -3875,7 +3897,7 @@ async function ensureCliSessionStarted(
     const sdkUrl = buildSdkWebSocketUrl(ws, sessionId)
     await sendRepositoryStartupStatus(ws, sessionId, reason)
     console.log(`[WS] Starting CLI for ${sessionId} due to ${reason}`)
-    await conversationService.startSession(sessionId, workDir, sdkUrl, startupSettings)
+    await withCliStartupGate(() => conversationService.startSession(sessionId, workDir, sdkUrl, startupSettings))
     bindSessionTurnObserver(sessionId)
     runtimeExitStoppedSessions.delete(sessionId)
     runtimeExitFailedSessions.delete(sessionId)
@@ -3921,12 +3943,12 @@ export async function ensureCliSessionStartedForControl(
     sdkUrl.searchParams.set('token', crypto.randomUUID())
 
     console.log(`[WS] Starting CLI for ${sessionId} due to agent_message`)
-    await conversationService.startSession(
+    await withCliStartupGate(() => conversationService.startSession(
       sessionId,
       workDir,
       sdkUrl.toString(),
       { ...runtimeSettings, resumeInterruptedTurn: false },
-    )
+    ))
     bindSessionTurnObserver(sessionId)
     runtimeExitStoppedSessions.delete(sessionId)
     runtimeExitFailedSessions.delete(sessionId)
@@ -5851,6 +5873,15 @@ export function getActiveSessionIds(): string[] {
   return Array.from(activeSessions.keys())
 }
 
+/** Test hook: expose the CLI-startup concurrency gate for direct exercise. */
+export function __withCliStartupGateForTests<T>(run: () => Promise<T>): Promise<T> {
+  return withCliStartupGate(run)
+}
+
+export function __getCliStartupGateStatsForTests(): { active: number; waiting: number } {
+  return { active: cliStartupActive, waiting: cliStartupWaiters.length }
+}
+
 export function __resetWebSocketHandlerStateForTests(): void {
   strictCollaborationRuntimeSessions.clear()
   for (const timer of sessionCleanupTimers.values()) clearTimeout(timer)
@@ -5891,6 +5922,8 @@ export function __resetWebSocketHandlerStateForTests(): void {
   interruptedSessionChats.clear()
   runtimeTransitionPromises.clear()
   sessionStartupPromises.clear()
+  cliStartupActive = 0
+  cliStartupWaiters.length = 0
   for (const [sessionId, callback] of sessionTurnObservers) {
     conversationService.removeOutputCallback(sessionId, callback)
   }
