@@ -3927,6 +3927,8 @@ export const jp: Record<TranslationKey, string> = {
   'serverVerb.Task started': 'タスクを開始しました',
   'serverVerb.Task in progress': 'タスクを実行中',
   'chat.retry.interrupted': 'リクエストが中断されました',
+  'chat.queued.next': '待機中——リソースの解放を待っています',
+  'chat.queued.ahead': '待機中——前に {count} 件',
   'chat.retry.missingReason': 'ランタイムから具体的な原因が提供されませんでした。問題の報告時に診断情報をコピーしてください。',
   'chat.retry.historyHint': '復旧後は「設定 → 診断」で再試行の記録を確認できます。',
   'chat.retry.details': 'エラーの詳細',

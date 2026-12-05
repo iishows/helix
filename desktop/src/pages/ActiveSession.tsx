@@ -6,7 +6,7 @@ import { openSessionSource } from '@/lib/sessionNavigation'
 import { AgentTeamsPlanCard } from '@/components/agentTeams/AgentTeamsPlanCard'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { ArrowLeft, Folder, GitBranch, GitFork, History, Target, MessageCircleQuestion, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, Clock, Folder, GitBranch, GitFork, History, Target, MessageCircleQuestion, TriangleAlert } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
 import { openSideChat } from '@/lib/workspace/openSideChat'
 import {
@@ -992,6 +992,22 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                     />
                   ) : null}
                 </SessionChatHeader>
+              )}
+
+              {sessionState?.queuePosition !== undefined && (
+                <div
+                  data-testid="session-queue-banner"
+                  role="status"
+                  aria-live="polite"
+                  className="flex shrink-0 items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-warning-container)] px-4 py-1.5 text-[12px] text-[var(--color-on-warning-container)]"
+                >
+                  <Clock size={13} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+                  <span className="min-w-0 truncate">
+                    {sessionState.queueAhead && sessionState.queueAhead > 0
+                      ? t('chat.queued.ahead', { count: sessionState.queueAhead })
+                      : t('chat.queued.next')}
+                  </span>
+                </div>
               )}
 
               {/* The chat stays mounted under 轨迹 so its scroll position, measured heights and draft survive the switch. */}

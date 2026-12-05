@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LoaderCircle, RefreshCw } from 'lucide-react'
+import { Clock, LoaderCircle, RefreshCw } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { Badge } from '@/components/ui/Badge'
 import { useChatStore } from '../../stores/chatStore'
@@ -62,6 +62,8 @@ export function StreamingIndicator() {
     ? 'thinking'
     : sessionState?.chatState ?? 'idle'
   const statusVerb = sessionState?.statusVerb ?? ''
+  const queuePosition = sessionState?.queuePosition
+  const queueAhead = sessionState?.queueAhead
   const apiRetry = sessionState?.apiRetry ?? null
   const streamingFallback = sessionState?.streamingFallback ?? null
   const elapsedSeconds = sessionState?.elapsedSeconds ?? 0
@@ -169,6 +171,28 @@ export function StreamingIndicator() {
   }
 
   const verb = resolveTurnStatusVerb(t, chatState, statusVerb)
+
+  // A parked turn explains why nothing is happening yet, instead of showing the
+  // working verb as if it were already running.
+  if (queuePosition !== undefined) {
+    const queuedText = queueAhead && queueAhead > 0
+      ? t('chat.queued.ahead', { count: queueAhead })
+      : t('chat.queued.next')
+    return (
+      <>
+        <style>{TURN_STATUS_STYLES}</style>
+        <div
+          data-testid="turn-queued-indicator"
+          role="status"
+          aria-live="polite"
+          className="flex h-7 w-fit max-w-full items-center gap-2 text-[13px] text-[var(--color-text-secondary)]"
+        >
+          <Clock size={15} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
+          <span className="min-w-0 truncate font-medium text-[var(--color-text-tertiary)]">{queuedText}</span>
+        </div>
+      </>
+    )
+  }
 
   return (
     <>

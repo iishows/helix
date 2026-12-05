@@ -17388,3 +17388,25 @@ describe('chatStore streamed turn against its durable copy (#1476)', () => {
     ])
   })
 })
+
+describe('queued turn status', () => {
+  it('records the queue position and clears it once the turn starts', () => {
+    const send = (message: ServerMessage) =>
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, message)
+    useChatStore.setState({
+      sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle' }) },
+    })
+
+    send({ type: 'queued', position: 3, ahead: 2, reasons: ['low_memory'] })
+    let session = useChatStore.getState().sessions[TEST_SESSION_ID]
+    expect(session?.queuePosition).toBe(3)
+    expect(session?.queueAhead).toBe(2)
+    expect(session?.chatState).toBe('thinking')
+
+    // A real status means the parked turn has been dispatched.
+    send({ type: 'status', state: 'streaming' })
+    session = useChatStore.getState().sessions[TEST_SESSION_ID]
+    expect(session?.queuePosition).toBeUndefined()
+    expect(session?.queueAhead).toBeUndefined()
+  })
+})

@@ -3929,6 +3929,8 @@ export const kr: Record<TranslationKey, string> = {
   'serverVerb.Task started': '작업 시작됨',
   'serverVerb.Task in progress': '작업 진행 중',
   'chat.retry.interrupted': '요청이 중단되었습니다',
+  'chat.queued.next': '대기 중——리소스 해제를 기다리는 중',
+  'chat.queued.ahead': '대기 중——앞에 {count}개',
   'chat.retry.missingReason': '런타임에서 구체적인 원인을 제공하지 않았습니다. 문제를 보고할 때 진단 정보를 복사하세요.',
   'chat.retry.historyHint': '복구 후 설정 → 진단에서 재시도 기록을 확인할 수 있습니다.',
   'chat.retry.details': '오류 상세 정보',

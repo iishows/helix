@@ -144,6 +144,8 @@ export type ServerMessage =
       /** Re-sent about once a second while a compaction summary streams; absent on the first `compacting` status. */
       compactProgress?: CompactProgress
     }
+  /** The turn was accepted but parked because the machine is low on resources. */
+  | { type: 'queued'; position: number; ahead: number; reasons: Array<'low_memory' | 'high_cpu' | 'low_disk'> }
   | {
       type: 'runtime_config_applied'
       providerId: string | null

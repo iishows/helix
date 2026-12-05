@@ -3924,6 +3924,8 @@ export const zh: Record<TranslationKey, string> = {
   'serverVerb.Task started': '任务已启动',
   'serverVerb.Task in progress': '任务进行中',
   'chat.retry.interrupted': '请求中断',
+  'chat.queued.next': '排队中——等待资源释放',
+  'chat.queued.ahead': '排队中——前面还有 {count} 个',
   'chat.retry.missingReason': '运行时未提供具体原因。反馈问题时请复制诊断信息。',
   'chat.retry.historyHint': '恢复后，可在「设置 → 诊断」查看重试记录。',
   'chat.retry.details': '错误详情',

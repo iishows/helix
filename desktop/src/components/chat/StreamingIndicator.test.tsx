@@ -90,6 +90,25 @@ describe('StreamingIndicator', () => {
     expect(screen.getByText(/↓ 2\.2k tokens/)).toBeTruthy()
   })
 
+  it('shows the queue position instead of the working verb while parked', () => {
+    useChatStore.setState({
+      sessions: { [ACTIVE_TAB]: makeSession({ queuePosition: 3, queueAhead: 2 }) },
+    })
+    render(<StreamingIndicator />)
+    expect(screen.getByTestId('turn-queued-indicator')).toBeInTheDocument()
+    expect(screen.getByText(/2 ahead/)).toBeInTheDocument()
+    // The running spinner is not shown while parked.
+    expect(screen.queryByTestId('turn-status-indicator')).toBeNull()
+  })
+
+  it('shows a generic queued line when nothing is ahead', () => {
+    useChatStore.setState({
+      sessions: { [ACTIVE_TAB]: makeSession({ queuePosition: 1, queueAhead: 0 }) },
+    })
+    render(<StreamingIndicator />)
+    expect(screen.getByText(/Queued — waiting/)).toBeInTheDocument()
+  })
+
   it('explains unclassified failures and copies actionable diagnostics', async () => {
     useChatStore.setState({ sessions: {
       [ACTIVE_TAB]: makeSession({ apiRetry: {

@@ -159,6 +159,10 @@ export type PerSessionState = {
    */
   isPreparingTurn?: boolean
   connectionState: ConnectionState
+  /** Set while the server has parked this turn for resource headroom to return.
+   *  `position` is 1-based in the server queue; `ahead` is how many run before it. */
+  queuePosition?: number
+  queueAhead?: number
   /** True after the server's authoritative reconnect snapshot has arrived. */
   connectionSnapshotReady?: boolean
   historyStatus?: 'idle' | 'loading' | 'ready' | 'error'
@@ -5021,6 +5025,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         break
       }
 
+      case 'queued':
+        update(() => ({
+          chatState: 'thinking',
+          queuePosition: msg.position,
+          queueAhead: msg.ahead,
+        }))
+        break
+
       case 'status':
         // A new attempt only starts once the previous one committed or was
         // retried, so its task bar change is no longer undoable.
@@ -5057,6 +5069,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 : '',
             ...(msg.state === 'idle' ? { activeThinkingId: null } : {}),
             ...(msg.state === 'idle' ? { apiRetry: null, streamingFallback: null } : {}),
+            // A real turn status means the parked turn has started dispatching.
+            queuePosition: undefined,
+            queueAhead: undefined,
             ...(msg.attemptStart ? {
               streamAttemptStartIndex: session.messages.length,
               streamAttemptStartResponseChars: session.streamingResponseChars,

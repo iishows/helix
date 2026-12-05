@@ -3925,6 +3925,8 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'serverVerb.Task started': 'Task started',
   'serverVerb.Task in progress': 'Task in progress',
   'chat.retry.interrupted': 'Request interrupted',
+  'chat.queued.next': 'Queued — waiting for resources to free up',
+  'chat.queued.ahead': 'Queued — {count} ahead',
   'chat.retry.missingReason': 'The runtime did not provide a specific cause. Copy diagnostics when reporting this issue.',
   'chat.retry.historyHint': 'After recovery, find retry records in Settings → Diagnostics.',
   'chat.retry.details': 'Error details',

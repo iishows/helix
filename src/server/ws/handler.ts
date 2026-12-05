@@ -79,6 +79,8 @@ import {
 import { parseSlashCommand } from '../../utils/slashCommandParsing.js'
 import { archiveRemoteSession } from '../../utils/teleport/api.js'
 import { shouldCreateWorktreeForSessionLaunch } from '../services/repositoryLaunchService.js'
+import { resourceAdmission } from '../services/resourceAdmission.js'
+import { TurnQueue } from './turnQueue.js'
 import { getDisconnectGraceMs } from './disconnectGraceConfig.js'
 import {
   isPetClientMessageAllowed,
@@ -639,6 +641,99 @@ async function withCliStartupGate<T>(run: () => Promise<T>): Promise<T> {
 const lastResolvedStartupWorkDirs = new Map<string, string>()
 const prewarmPendingSessions = new Set<string>()
 const prewarmedSessions = new Set<string>()
+// Cold-start turns parked because the machine is low on memory/CPU/disk. Warm
+// sessions (CLI already running) never queue — only a fresh CLI spawn is gated.
+const pendingTurnQueue = new TurnQueue<Extract<ClientMessage, { type: 'user_message' }>>()
+const TURN_QUEUE_PUMP_INTERVAL_MS = 2_000
+let turnQueuePumpTimer: ReturnType<typeof setTimeout> | null = null
+
+function notifyQueuePositions(): void {
+  for (const { sessionId, position, ahead } of pendingTurnQueue.snapshotPositions()) {
+    const connection = pendingTurnQueue.connectionFor(sessionId)
+    if (!connection) continue
+    sendMessage(connection, { type: 'queued', position, ahead, reasons: [] })
+  }
+}
+
+async function pumpTurnQueue(): Promise<void> {
+  turnQueuePumpTimer = null
+  if (pendingTurnQueue.size === 0) return
+  const decision = resourceAdmission.evaluate()
+  if (!decision.ok) {
+    scheduleTurnQueuePump()
+    return
+  }
+  const next = pendingTurnQueue.dequeue()
+  if (!next) return
+  // Re-dispatch through the same path a fresh user_message takes.
+  startUserTurn(next.connection, next.message)
+  notifyQueuePositions()
+  scheduleTurnQueuePump()
+}
+
+function scheduleTurnQueuePump(): void {
+  if (turnQueuePumpTimer !== null || pendingTurnQueue.size === 0) return
+  turnQueuePumpTimer = setTimeout(() => { void pumpTurnQueue() }, TURN_QUEUE_PUMP_INTERVAL_MS)
+}
+
+/**
+ * Returns true when the turn was parked (caller must not start it now). Only a
+ * cold start — no CLI yet and no startup in flight — is eligible to queue. The
+ * decision is synchronous (CPU/memory read directly, disk from a cached sample)
+ * so a normal cold start is never delayed waiting on sampling.
+ */
+function maybeQueueColdStart(
+  ws: SessionConnection,
+  sessionId: string,
+  message: Extract<ClientMessage, { type: 'user_message' }>,
+): boolean {
+  if (conversationService.hasSession(sessionId) || sessionStartupPromises.has(sessionId)) {
+    return false
+  }
+  const decision = resourceAdmission.evaluate()
+  if (decision.ok) return false
+  const { position, ahead } = pendingTurnQueue.enqueue(sessionId, ws, message)
+  sendMessage(ws, { type: 'queued', position, ahead, reasons: decision.reasons })
+  scheduleTurnQueuePump()
+  return true
+}
+
+/** Begin a turn: create its state, run it, and report failures. Shared by the
+ *  direct user_message path and the queue pump so both behave identically. */
+function startUserTurn(
+  connection: SessionConnection,
+  message: Extract<ClientMessage, { type: 'user_message' }>,
+): void {
+  const activeTurn: ActiveUserTurnState = { messageSent: false }
+  migrationMaintenance.track(handleUserMessage(connection, message, activeTurn)).catch((err) => {
+    const sessionId = connection.data.sessionId
+    void diagnosticsService.recordEvent({
+      type: 'ws_user_message_failed',
+      severity: 'error',
+      sessionId,
+      summary: err instanceof Error ? err.message : String(err),
+      details: err,
+    })
+    console.error(`[WS] Unhandled error in handleUserMessage:`, err)
+    if (
+      activeUserTurns.get(sessionId) === activeTurn &&
+      !activeTurn.cancelled
+    ) {
+      failSessionChatActivity(sessionId)
+      releaseUserTurnWithoutResult(sessionId, activeTurn)
+      emitSessionTurnEvent({ type: 'output', sessionId, message: { type: 'result', is_error: true, result: 'The request could not be started.' } })
+      const titleState = sessionTitleState.get(sessionId)
+      if (titleState) titleState.activeTurn = undefined
+      sendMessage(connection, {
+        type: 'error',
+        message: err instanceof ApiError ? err.message : 'The request could not be started. Please retry.',
+        code: err instanceof ApiError ? err.code : 'USER_TURN_FAILED',
+        retryable: true,
+      })
+      sendMessage(connection, { type: 'status', state: 'idle' })
+    }
+  })
+}
 const prewarmIdleTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const DEFAULT_PREWARM_IDLE_TIMEOUT_MS = 5 * 60_000
 const VALID_CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
@@ -841,37 +936,19 @@ export const handleWebSocket = {
 
       switch (message.type) {
         case 'user_message': {
-          const activeTurn: ActiveUserTurnState = { messageSent: false }
-          migrationMaintenance.track(handleUserMessage(ws, message, activeTurn)).catch((err) => {
-            const sessionId = ws.data.sessionId
-            void diagnosticsService.recordEvent({
-              type: 'ws_user_message_failed',
-              severity: 'error',
-              sessionId,
-              summary: err instanceof Error ? err.message : String(err),
-              details: err,
-            })
-            console.error(`[WS] Unhandled error in handleUserMessage:`, err)
-            // A queued/newer turn may have replaced this handler while an
-            // earlier await was pending. Only the handler that still owns the
-            // active-turn token may terminate the desktop state.
-            if (
-              activeUserTurns.get(sessionId) === activeTurn &&
-              !activeTurn.cancelled
-            ) {
-              failSessionChatActivity(sessionId)
-              releaseUserTurnWithoutResult(sessionId, activeTurn)
-              emitSessionTurnEvent({ type: 'output', sessionId, message: { type: 'result', is_error: true, result: 'The request could not be started.' } })
-              const titleState = sessionTitleState.get(sessionId)
-              if (titleState) titleState.activeTurn = undefined
-              sendMessage(ws, {
-                type: 'error',
-                message: err instanceof ApiError ? err.message : 'The request could not be started. Please retry.',
-                code: err instanceof ApiError ? err.code : 'USER_TURN_FAILED',
-                retryable: true,
-              })
-              sendMessage(ws, { type: 'status', state: 'idle' })
-            }
+          // Warm sessions (CLI already running) must start synchronously so the
+          // existing turn/replay fences order exactly as before. Only a cold
+          // start is eligible for resource-based parking, and that path is async.
+          const sessionId = ws.data.sessionId
+          if (conversationService.hasSession(sessionId) || sessionStartupPromises.has(sessionId)) {
+            startUserTurn(ws, message)
+            break
+          }
+          migrationMaintenance.track((async () => {
+            if (maybeQueueColdStart(ws, sessionId, message)) return
+            startUserTurn(ws, message)
+          })()).catch((err) => {
+            console.error(`[WS] Failed to dispatch user_message:`, err)
           })
           break
         }
@@ -949,6 +1026,11 @@ export const handleWebSocket = {
       return
     }
     removeClientOutputCallback(ws)
+    // A parked turn whose client went away would run with nobody watching.
+    if (pendingTurnQueue.remove(sessionId)) {
+      console.log(`[WS] Dropped queued turn for disconnected session: ${sessionId}`)
+      notifyQueuePositions()
+    }
 
     if (hasActiveClients(sessionId)) {
       return
@@ -5924,6 +6006,8 @@ export function __resetWebSocketHandlerStateForTests(): void {
   sessionStartupPromises.clear()
   cliStartupActive = 0
   cliStartupWaiters.length = 0
+  pendingTurnQueue.clear()
+  if (turnQueuePumpTimer !== null) { clearTimeout(turnQueuePumpTimer); turnQueuePumpTimer = null }
   for (const [sessionId, callback] of sessionTurnObservers) {
     conversationService.removeOutputCallback(sessionId, callback)
   }

@@ -117,6 +117,13 @@ export type ServerMessage =
    */
   | { type: 'thinking'; text: string; complete?: boolean }
   | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: { outputChars: number } }
+  /**
+   * The session's turn was accepted but parked because the machine is low on
+   * memory/CPU/disk. `position` is 1-based; `ahead` is how many queued turns run
+   * before it. A later `status`/`content_start` (or a fresh `queued` with a
+   * smaller position) supersedes this.
+   */
+  | { type: 'queued'; position: number; ahead: number; reasons: Array<'low_memory' | 'high_cpu' | 'low_disk'> }
   | {
       type: typeof RUNTIME_CONFIG_APPLIED_EVENT
       requestedConfig?: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
