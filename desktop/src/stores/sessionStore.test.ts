@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { branchMock, createMock, deleteMock, batchDeleteMock, listMock, projectHistoryMock, invalidateRecentProjectsCacheMock } = vi.hoisted(() => ({
+const { branchMock, createMock, deleteMock, batchDeleteMock, archiveMock, listMock, projectHistoryMock, invalidateRecentProjectsCacheMock } = vi.hoisted(() => ({
   branchMock: vi.fn(),
   createMock: vi.fn(),
   deleteMock: vi.fn(),
   batchDeleteMock: vi.fn(),
+  archiveMock: vi.fn(),
   listMock: vi.fn(),
   projectHistoryMock: vi.fn(),
   invalidateRecentProjectsCacheMock: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock('../api/sessions', () => ({
     listProjectHistory: projectHistoryMock,
     delete: deleteMock,
     batchDelete: batchDeleteMock,
+    archive: archiveMock,
     rename: vi.fn(),
   },
 }))
@@ -84,6 +86,7 @@ describe('sessionStore', () => {
     createMock.mockReset()
     deleteMock.mockReset()
     batchDeleteMock.mockReset()
+    archiveMock.mockReset()
     listMock.mockReset()
     projectHistoryMock.mockReset()
     invalidateRecentProjectsCacheMock.mockReset()
@@ -994,6 +997,23 @@ describe('sessionStore', () => {
     expect(invalidateRecentProjectsCacheMock).toHaveBeenCalledOnce()
     expect(useSessionStore.getState().sessions).toEqual([])
     expect(useSessionStore.getState().activeSessionId).toBeNull()
+  })
+
+  it('archives a session by dropping it from the live list while invalidating caches', async () => {
+    archiveMock.mockResolvedValue({ meta: { sessionId: 'session-archive-1' } })
+    useSessionStore.setState({
+      sessions: [makeSession('session-archive-1', '2026-05-07T00:00:00.000Z')],
+      activeSessionId: 'session-archive-1',
+      selectedSessionIds: new Set(['session-archive-1']),
+    })
+
+    await useSessionStore.getState().archiveSession('session-archive-1')
+
+    expect(archiveMock).toHaveBeenCalledWith('session-archive-1')
+    expect(invalidateRecentProjectsCacheMock).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessions).toEqual([])
+    expect(useSessionStore.getState().activeSessionId).toBeNull()
+    expect(useSessionStore.getState().selectedSessionIds.has('session-archive-1')).toBe(false)
   })
 
   it('invalidates cached recent projects after successful batch deletion', async () => {

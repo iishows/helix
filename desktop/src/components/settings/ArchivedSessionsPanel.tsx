@@ -11,6 +11,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { sessionsApi, type ArchivedSessionMeta } from '@/api/sessions'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUIStore } from '@/stores/uiStore'
 import { useTranslation } from '@/i18n'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -60,6 +61,7 @@ export function ArchivedSessionsPanel({ open, onClose }: { open: boolean; onClos
     try {
       await sessionsApi.restoreArchived(meta.sessionId)
       setSessions((current) => current.filter((s) => s.sessionId !== meta.sessionId))
+      useUIStore.getState().addToast({ type: 'success', message: t('sidebar.archived.restored') })
       // Re-read the live list so the restored session reappears immediately.
       void refreshSessions()
     } catch {
@@ -74,6 +76,7 @@ export function ArchivedSessionsPanel({ open, onClose }: { open: boolean; onClos
     try {
       await sessionsApi.deleteArchived(meta.sessionId)
       setSessions((current) => current.filter((s) => s.sessionId !== meta.sessionId))
+      useUIStore.getState().addToast({ type: 'success', message: t('sidebar.archived.deleted') })
     } catch {
       setError(t('sidebar.archived.openFailed'))
     } finally {

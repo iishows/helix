@@ -6,6 +6,7 @@ import type { ArchivedSessionMeta } from '@/api/sessions'
 const listArchived = vi.fn()
 const restoreArchived = vi.fn()
 const deleteArchived = vi.fn()
+const addToast = vi.fn()
 
 vi.mock('@/api/sessions', () => ({
   sessionsApi: {
@@ -17,6 +18,10 @@ vi.mock('@/api/sessions', () => ({
 
 vi.mock('@/stores/sessionStore', () => ({
   useSessionStore: (selector: (s: { fetchSessions: () => void }) => unknown) => selector({ fetchSessions: () => undefined }),
+}))
+
+vi.mock('@/stores/uiStore', () => ({
+  useUIStore: { getState: () => ({ addToast }) },
 }))
 
 import { ArchivedSessionsPanel } from './ArchivedSessionsPanel'
@@ -38,6 +43,7 @@ describe('ArchivedSessionsPanel', () => {
     listArchived.mockReset().mockResolvedValue({ sessions: [meta] })
     restoreArchived.mockReset().mockResolvedValue({ ok: true })
     deleteArchived.mockReset().mockResolvedValue({ ok: true })
+    addToast.mockReset()
   })
   afterEach(cleanup)
 
@@ -50,6 +56,8 @@ describe('ArchivedSessionsPanel', () => {
 
     screen.getByRole('button', { name: 'Restore' }).click()
     await waitFor(() => expect(restoreArchived).toHaveBeenCalledWith(meta.sessionId))
+    // Restore surfaces a confirmation toast.
+    expect(addToast).toHaveBeenCalledWith({ type: 'success', message: expect.any(String) })
     // After restore the row is removed from the list.
     await waitFor(() => expect(screen.queryByText('Old big session')).not.toBeInTheDocument())
   })
