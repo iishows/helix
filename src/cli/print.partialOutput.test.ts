@@ -7,7 +7,10 @@ let configDir: string | null = null
 
 afterEach(async () => {
   if (configDir) {
-    await rm(configDir, { recursive: true, force: true })
+    await rm(configDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EBUSY' && error.code !== 'EPERM') throw error
+      })
     configDir = null
   }
 })
@@ -29,7 +32,7 @@ describe('print mode partial output', () => {
 
       try {
         const child = Bun.spawn(
-          ['./bin/claude-haha', '--bare', '-p', 'Reply briefly'],
+          [process.execPath, '--no-env-file', join(process.cwd(), 'bin', 'claude-haha'), '--bare', '-p', 'Reply briefly'],
           {
             cwd: process.cwd(),
             env: {
@@ -106,7 +109,7 @@ describe('print mode partial output', () => {
 
       try {
         const child = Bun.spawn(
-          ['./bin/claude-haha', '--bare', '-p', 'Reply briefly'],
+          [process.execPath, '--no-env-file', join(process.cwd(), 'bin', 'claude-haha'), '--bare', '-p', 'Reply briefly'],
           {
             cwd: process.cwd(),
             env: {

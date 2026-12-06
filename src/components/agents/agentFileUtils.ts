@@ -515,7 +515,10 @@ async function writeFileAndFlush(
   flag: 'w' | 'wx' = 'w',
   rejectFinalSymlink = false,
 ): Promise<void> {
-  const openFlag = rejectFinalSymlink
+  // O_NOFOLLOW is not supported on Windows (open() throws there), so the symlink
+  // guard relies on the lstat + realpath checks in assertSafeRepositoryAgentMutation.
+  // On POSIX the flag additionally closes the TOCTOU window at open().
+  const openFlag = rejectFinalSymlink && process.platform !== 'win32'
     ? fsConstants.O_WRONLY | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW
     : flag
   const handle = await open(filePath, openFlag)

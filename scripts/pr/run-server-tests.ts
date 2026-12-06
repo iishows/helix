@@ -67,6 +67,27 @@ function summaryCount(output: string, label: 'pass' | 'fail') {
   return match ? Number(match[1]) : 0
 }
 
+/**
+ * Remove a test sandbox directory, tolerating Windows' brief EBUSY on files the
+ * child process just released. Cleanup only — never affects test results — so a
+ * few retries are strictly better than throwing out of teardown and marking the
+ * whole file as errored.
+ */
+function removeSandboxSync(dir: string): void {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EBUSY' && (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+      if (attempt === 4) return
+      // Busy-wait briefly; teardown is off the hot path.
+      const until = Date.now() + 50 * (attempt + 1)
+      while (Date.now() < until) { /* small backoff */ }
+    }
+  }
+}
+
 async function runTestFile(file: string): Promise<TestFileResult> {
   const sandboxHome = mkdtempSync(join(tmpdir(), 'cc-haha-server-test-'))
   try {
@@ -115,7 +136,7 @@ async function runTestFile(file: string): Promise<TestFileResult> {
       evidenceComplete,
     }
   } finally {
-    rmSync(sandboxHome, { recursive: true, force: true })
+    removeSandboxSync(sandboxHome)
   }
 }
 

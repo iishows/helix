@@ -43,7 +43,7 @@ test('headless session inbox acknowledges queued then consumed and deduplicates 
   const payload = { subtype: 'enqueue_session_message', start_if_idle: true, message_id: 'stable', sender_session_id: 'peer', text: '/clear @missing-fixture-file.txt' }
   const input = ['first', 'retry'].map(request_id => JSON.stringify({ type: 'control_request', request_id, request: payload })).join('\n') + '\n'
   try {
-    const child = spawnWithInput(['./bin/claude-haha', '--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], env, input)
+    const child = spawnWithInput([process.execPath, '--no-env-file', join(process.cwd(), 'bin', 'claude-haha'), '--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], env, input)
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     expect({ code, stderr }).toMatchObject({ code: 0 })
     const events = stdout.trim().split('\n').map(line => JSON.parse(line))
@@ -54,7 +54,7 @@ test('headless session inbox acknowledges queued then consumed and deduplicates 
     expect(events.filter(event => event.subtype === 'session_message_receipt')).toMatchObject([{ message_id: 'stable', status: 'consumed' }])
     expect(requests).toBe(1)
     const sessionId = events.find(event => event.subtype === 'session_message_receipt').session_id
-    const resumed = spawnWithInput(['./bin/claude-haha', '--bare', '-p', '--resume', sessionId, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], env, input)
+    const resumed = spawnWithInput([process.execPath, '--no-env-file', join(process.cwd(), 'bin', 'claude-haha'), '--bare', '-p', '--resume', sessionId, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], env, input)
     const [resumedText, resumedError, resumedCode] = await Promise.all([new Response(resumed.stdout).text(), new Response(resumed.stderr).text(), resumed.exited])
     expect({ code: resumedCode, stderr: resumedError, stdout: resumedText }).toMatchObject({ code: 0 })
     const resumedEvents = resumedText.trim().split('\n').map(line => JSON.parse(line))
@@ -64,6 +64,9 @@ test('headless session inbox acknowledges queued then consumed and deduplicates 
     expect(requests).toBe(1)
   } finally {
     server.stop(true)
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EBUSY' && error.code !== 'EPERM') throw error
+      })
   }
 }, 30_000)

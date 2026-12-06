@@ -18,7 +18,13 @@ let sandbox: string | null = null
 
 afterEach(async () => {
   if (sandbox) {
-    await rm(sandbox, { recursive: true, force: true })
+    // Best-effort cleanup. On Windows the exited CLI can leave the temp dir
+    // briefly locked (EBUSY/EPERM) past any reasonable retry; a leftover temp
+    // file must never fail an otherwise-passing test.
+    await rm(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EBUSY' && error.code !== 'EPERM') throw error
+      })
     sandbox = null
   }
 })
@@ -146,7 +152,9 @@ function startUpstream(compactionReply: (index: number) => Response) {
 
 async function runCli(port: number, args: string[], env: Record<string, string> = {}) {
   // Not --bare: bare mode does not persist the session we resume.
-  const child = Bun.spawn([CLI, ...args], {
+  // Launch the script through the Bun runtime rather than executing it directly:
+  // Windows cannot exec a shebang script path (uv_spawn ENOENT).
+  const child = Bun.spawn([process.execPath, '--no-env-file', CLI, ...args], {
     cwd: join(sandbox!, 'project'),
     env: {
       ...createSandboxedTestEnvironment(sandbox!),

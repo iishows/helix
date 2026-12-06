@@ -159,7 +159,12 @@ describe('ConversationService', () => {
     else process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = originalDisableTerminalShellEnv
 
     resetTerminalShellEnvironmentCacheForTests()
-    await fs.rm(tmpDir, { recursive: true, force: true })
+    // Best-effort cleanup: on Windows the exited CLI child can keep the temp dir
+    // locked (EBUSY/EPERM) past retries. Never fail an otherwise-passing test on it.
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EBUSY' && error.code !== 'EPERM') throw error
+      })
   })
 
   async function writeFakeZsh(filePath: string) {

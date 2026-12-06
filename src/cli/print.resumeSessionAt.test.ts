@@ -67,7 +67,7 @@ async function runSideChat(options: { rows: Row[]; resumeAt?: string; resumeHook
     }))
     await writeFile(transcript, lines.join('\n') + '\n')
     // The same arguments the desktop server passes for a side chat.
-    const child = Bun.spawn(['./bin/claude-haha', ...(options.resumeHook ? [] : ['--bare']), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    const child = Bun.spawn([process.execPath, '--no-env-file', join(process.cwd(), 'bin', 'claude-haha'), ...(options.resumeHook ? [] : ['--bare']), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--resume', transcript, ...(options.resumeAt ? ['--resume-session-at', options.resumeAt] : []), '--fork-session',
       '--session-id', crypto.randomUUID(), '--no-session-persistence'],
       { env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
@@ -78,7 +78,10 @@ async function runSideChat(options: { rows: Row[]; resumeAt?: string; resumeHook
     return { code, stderr, events, requests }
   } finally {
     server.stop(true)
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EBUSY' && error.code !== 'EPERM') throw error
+      })
   }
 }
 
