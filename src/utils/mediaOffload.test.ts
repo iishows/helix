@@ -111,6 +111,15 @@ describe('offloadSource', () => {
     expect(calls).toHaveLength(0)
   })
 
+  test('offloads small images too by default so no inline base64 remains', async () => {
+    const calls = fakeGateway()
+    const source = { type: 'base64' as const, media_type: 'image/png', data: VALID_PNG_BASE64 }
+    // No minBytes override: the default threshold must not leave this inline.
+    const result = await offloadSource(config, source)
+    expect(result.source).toEqual({ type: 'url', url: PUBLIC_URL })
+    expect(calls.at(-1)?.body.method).toBe('tools/call')
+  })
+
   test('uploads a large image and returns a url source', async () => {
     const calls = fakeGateway()
     const source = { type: 'base64' as const, media_type: 'image/png', data: VALID_PNG_BASE64 }

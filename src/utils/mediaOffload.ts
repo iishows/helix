@@ -20,8 +20,12 @@
 import { createHash } from 'node:crypto'
 import { logForDebugging } from './debug.js'
 
-/** Below this the base64 body is small enough that a round-trip is not worth it. */
-const DEFAULT_MIN_BYTES = 64 * 1024
+/**
+ * Offload every image, including small ones, so the transcript never carries
+ * inline base64. Set to 0: the gateway round-trip is cheap and keeps sessions
+ * small even when many small screenshots are read.
+ */
+const DEFAULT_MIN_BYTES = 0
 /** A single upload the gateway will accept (its cap is 30 MiB of decoded bytes). */
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 /** Concurrent uploads inside one batch, so a page of PDF images stays responsive. */
