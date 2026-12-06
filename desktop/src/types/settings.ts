@@ -103,6 +103,20 @@ export type NetworkSettings = {
   proxy: NetworkProxySettings
 }
 
+/**
+ * Resource admission guard. When enabled, a message sent to a session whose CLI
+ * is not yet running is parked while CPU/memory/disk-activity exceed the given
+ * fractions (0..1); otherwise it starts immediately.
+ */
+export type ResourceGuardSettings = {
+  enabled: boolean
+  thresholds: {
+    maxMemUsedRatio: number
+    maxCpuBusy: number
+    maxDiskBusy: number
+  }
+}
+
 export type H5AccessSettings = {
   enabled: boolean
   /** Full token, recoverable at any time from the desktop app. Null for pre-#767 data until the token is regenerated. */
@@ -179,6 +193,8 @@ export type UserSettings = {
     aiRequestTimeoutMs?: number
     proxy?: Partial<NetworkProxySettings>
   }
+  /** Resource gate before a cold-start CLI spawn: enable/disable and per-signal watermarks. */
+  resourceGuards?: Partial<ResourceGuardSettings>
   language?: string
   desktopTerminal?: Partial<DesktopTerminalSettings>
   /** Days to keep transcripts. 0 disables session persistence entirely. */

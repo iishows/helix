@@ -15,6 +15,7 @@ import { SettingsService } from '../services/settingsService.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ensureDesktopCliLauncherInstalled } from '../services/desktopCliLauncherService.js'
 import { conversationService } from '../services/conversationService.js'
+import { applyResourceGuardSettings } from '../services/resourceGuardSettings.js'
 import {
   DEFAULT_OUTPUT_STYLE_NAME,
   getAllOutputStyles,
@@ -117,6 +118,9 @@ async function handleUserSettings(req: Request): Promise<Response> {
     syncThinkingSettingToActiveSessions(body)
     if (Object.prototype.hasOwnProperty.call(body, 'autoQuestion')) {
       conversationService.refreshAutoQuestionSettings()
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'resourceGuards')) {
+      await applyResourceGuardSettings()
     }
     return Response.json({ ok: true })
   }

@@ -120,6 +120,8 @@ export function GeneralSettings() {
     setWebSearch,
     network,
     setNetwork,
+    resourceGuards,
+    setResourceGuards,
     cleanupPeriodDays,
     setCleanupPeriodDays,
     traceCapture,
@@ -148,6 +150,9 @@ export function GeneralSettings() {
   const t = useTranslation()
   const [webSearchDraft, setWebSearchDraft] = useState(webSearch)
   const [networkDraft, setNetworkDraft] = useState(network)
+  const [resourceGuardDraft, setResourceGuardDraft] = useState(resourceGuards)
+  const [resourceGuardSaving, setResourceGuardSaving] = useState(false)
+  const [resourceGuardError, setResourceGuardError] = useState<string | null>(null)
   const [networkTimeoutInput, setNetworkTimeoutInput] = useState(String(Math.round(network.aiRequestTimeoutMs / 1000)))
   const [networkSaveError, setNetworkSaveError] = useState<string | null>(null)
   const [isSavingNetwork, setIsSavingNetwork] = useState(false)
@@ -536,6 +541,25 @@ export function GeneralSettings() {
     }))
     setNetworkSaveError(null)
   }
+
+  const saveResourceGuards = async () => {
+    setResourceGuardSaving(true)
+    setResourceGuardError(null)
+    try {
+      await setResourceGuards(resourceGuardDraft)
+      addToast({ type: 'success', message: t('settings.general.resourceGuardSaved') })
+    } catch (error) {
+      setResourceGuardError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setResourceGuardSaving(false)
+    }
+  }
+
+  const resourceGuardDirty =
+    resourceGuardDraft.enabled !== resourceGuards.enabled ||
+    resourceGuardDraft.thresholds.maxMemUsedRatio !== resourceGuards.thresholds.maxMemUsedRatio ||
+    resourceGuardDraft.thresholds.maxCpuBusy !== resourceGuards.thresholds.maxCpuBusy ||
+    resourceGuardDraft.thresholds.maxDiskBusy !== resourceGuards.thresholds.maxDiskBusy
 
   const saveNetworkSettings = async () => {
     if (networkProxyError) {
@@ -1231,6 +1255,73 @@ export function GeneralSettings() {
               )}
             </SettingsRow>
           )}
+        </SettingsGroup>
+      </SettingsSection>
+
+      <SettingsSection title={t('settings.general.resourceGuardTitle')} description={t('settings.general.resourceGuardDescription')}>
+        <SettingsGroup>
+          <SettingsSwitchRow
+            title={t('settings.general.resourceGuardEnabled')}
+            description={t('settings.general.resourceGuardEnabledDescription')}
+            checked={resourceGuardDraft.enabled}
+            onChange={(enabled) => {
+              setResourceGuardDraft((current) => ({ ...current, enabled }))
+              setResourceGuardError(null)
+            }}
+          />
+          {([
+            ['maxCpuBusy', t('settings.general.resourceGuardCpu')],
+            ['maxMemUsedRatio', t('settings.general.resourceGuardMemory')],
+            ['maxDiskBusy', t('settings.general.resourceGuardDisk')],
+          ] as const).map(([key, label]) => (
+            <SettingsRow
+              key={key}
+              title={label}
+              htmlFor={`resource-guard-${key}`}
+              descriptionId={`resource-guard-${key}-help`}
+              description={t('settings.general.resourceGuardThresholdHint')}
+            >
+              <NumberField
+                id={`resource-guard-${key}`}
+                unit="%"
+                min={30}
+                max={99}
+                value={String(Math.round(resourceGuardDraft.thresholds[key] * 100))}
+                invalid={false}
+                describedBy={`resource-guard-${key}-help`}
+                onChange={(nextValue) => {
+                  if (!/^\d*$/.test(nextValue)) return
+                  const pct = Number(nextValue)
+                  setResourceGuardDraft((current) => ({
+                    ...current,
+                    thresholds: {
+                      ...current.thresholds,
+                      [key]: nextValue.length > 0 && pct >= 30 && pct <= 99 ? pct / 100 : current.thresholds[key],
+                    },
+                  }))
+                  setResourceGuardError(null)
+                }}
+              />
+            </SettingsRow>
+          ))}
+          <SettingsBlock className="flex items-center justify-between gap-4">
+            <div className="min-w-0 text-xs leading-[1.5]">
+              <p className="text-[var(--color-text-tertiary)]">{t('settings.general.resourceGuardScopeHint')}</p>
+              {resourceGuardError && (
+                <p className="mt-1 text-[var(--color-error)]">{resourceGuardError}</p>
+              )}
+            </div>
+            <Button
+              size="base"
+              variant="secondary"
+              className="shrink-0 whitespace-nowrap"
+              disabled={!resourceGuardDirty || resourceGuardSaving}
+              loading={resourceGuardSaving}
+              onClick={() => void saveResourceGuards()}
+            >
+              {t('settings.general.resourceGuardSave')}
+            </Button>
+          </SettingsBlock>
         </SettingsGroup>
       </SettingsSection>
 

@@ -14,6 +14,7 @@ import { migrationMaintenance, migrationUnavailableResponse } from './migrationM
 import { countExternalMigrationProcesses } from './migrationInventory.js'
 import { handleMigrationRuntimeRequest, isMigrationRuntimePath } from './migrationRuntimeApi.js'
 import { quiesceTeamPlanRuntimesForMigration } from './services/teamPlanRuntime.js'
+import { applyResourceGuardSettings } from './services/resourceGuardSettings.js'
 import { ManagedSettingsService } from './services/managedSettingsService.js'
 import { resolveCors, withCors, type CorsResolution } from './middleware/cors.js'
 import { requireAuth, requireH5Token } from './middleware/auth.js'
@@ -281,6 +282,10 @@ export function startServer(port = PORT, host = HOST) {
   // background; without this, getPublicStatus() reports `off` and the sidebar
   // falls through to a full JSONL scan that can exceed the 120s client timeout.
   if (!migrationMaintenance.isActive) void localIndexCoordinator.start().catch(() => undefined)
+
+  // Apply the user's saved resource-admission guard (enabled + thresholds) to
+  // the live gate so settings persist across restarts.
+  void applyResourceGuardSettings().catch(() => undefined)
 
   try {
     server = Bun.serve<WebSocketData>({

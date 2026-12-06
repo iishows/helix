@@ -936,20 +936,11 @@ export const handleWebSocket = {
 
       switch (message.type) {
         case 'user_message': {
-          // Warm sessions (CLI already running) must start synchronously so the
-          // existing turn/replay fences order exactly as before. Only a cold
-          // start is eligible for resource-based parking, and that path is async.
-          const sessionId = ws.data.sessionId
-          if (conversationService.hasSession(sessionId) || sessionStartupPromises.has(sessionId)) {
-            startUserTurn(ws, message)
-            break
-          }
-          migrationMaintenance.track((async () => {
-            if (maybeQueueColdStart(ws, sessionId, message)) return
-            startUserTurn(ws, message)
-          })()).catch((err) => {
-            console.error(`[WS] Failed to dispatch user_message:`, err)
-          })
+          // Admission is synchronous (CPU/memory read directly, disk from a cached
+          // sample), so dispatch stays synchronous and the turn/replay fences keep
+          // their exact ordering. Only a parked cold start defers to the queue.
+          if (maybeQueueColdStart(ws, ws.data.sessionId, message)) break
+          startUserTurn(ws, message)
           break
         }
 
@@ -5965,6 +5956,10 @@ export function __getCliStartupGateStatsForTests(): { active: number; waiting: n
 }
 
 export function __resetWebSocketHandlerStateForTests(): void {
+  // The test host's real CPU/memory must never park turns under test. Disable
+  // the resource gate for the whole suite; admission-specific tests construct
+  // their own ResourceAdmission instance.
+  resourceAdmission.setConfig({ enabled: false })
   strictCollaborationRuntimeSessions.clear()
   for (const timer of sessionCleanupTimers.values()) clearTimeout(timer)
   for (const timer of backgroundTaskCleanupTimers.values()) clearTimeout(timer)

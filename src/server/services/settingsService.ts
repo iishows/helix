@@ -225,6 +225,29 @@ export class SettingsService {
         throw ApiError.badRequest('maxConcurrentSubagents must be null or a positive safe integer')
       }
     }
+    if (Object.hasOwn(settings, 'resourceGuards')) {
+      const guard = settings.resourceGuards
+      if (!guard || typeof guard !== 'object' || Array.isArray(guard)) {
+        throw ApiError.badRequest('resourceGuards must be an object')
+      }
+      const raw = guard as Record<string, unknown>
+      if (Object.hasOwn(raw, 'enabled') && typeof raw.enabled !== 'boolean') {
+        throw ApiError.badRequest('resourceGuards.enabled must be a boolean')
+      }
+      if (Object.hasOwn(raw, 'thresholds')) {
+        const th = raw.thresholds
+        if (!th || typeof th !== 'object' || Array.isArray(th)) {
+          throw ApiError.badRequest('resourceGuards.thresholds must be an object')
+        }
+        for (const key of ['maxMemUsedRatio', 'maxCpuBusy', 'maxDiskBusy'] as const) {
+          const v = (th as Record<string, unknown>)[key]
+          if (Object.hasOwn(th as Record<string, unknown>, key) &&
+            !(typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1)) {
+            throw ApiError.badRequest(`resourceGuards.thresholds.${key} must be a number in (0, 1]`)
+          }
+        }
+      }
+    }
     const filePath = this.getUserSettingsPath()
     await this.withWriteLock(filePath, async () => {
       const current = await this.readJsonFile(filePath)

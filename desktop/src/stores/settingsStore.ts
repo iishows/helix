@@ -14,6 +14,7 @@ import {
   type H5AccessDiagnostics,
   type H5AccessSettings,
   type NetworkSettings,
+  type ResourceGuardSettings,
   type OutputStyleOption,
   type OutputStylesResponse,
   type PermissionMode,
@@ -94,6 +95,7 @@ type SettingsStore = {
   updateProxy: UpdateProxySettings
   autoUpdateEnabled: boolean
   network: NetworkSettings
+  resourceGuards: ResourceGuardSettings
   /** null = never configured; the UI falls back to DEFAULT_CLEANUP_PERIOD_DAYS. */
   cleanupPeriodDays: number | null
   traceCapture: TraceCaptureSettings
@@ -119,6 +121,7 @@ type SettingsStore = {
   setLeanModeEnabled: (enabled: boolean) => Promise<void>
   setAgentTeamsEnabled: (enabled: boolean) => Promise<void>
   setMaxConcurrentSubagents: (value: number | null) => Promise<void>
+  setResourceGuards: (settings: ResourceGuardSettings) => Promise<void>
   setAutoDreamEnabled: (enabled: boolean) => Promise<void>
   setAutoQuestion: (settings: AutoQuestionSettings) => Promise<void>
   acceptAutoModeOptIn: () => Promise<void>
@@ -193,6 +196,29 @@ const DEFAULT_NETWORK_SETTINGS: NetworkSettings = {
   },
 }
 
+const DEFAULT_RESOURCE_GUARD_SETTINGS: ResourceGuardSettings = {
+  enabled: true,
+  thresholds: { maxMemUsedRatio: 0.95, maxCpuBusy: 0.9, maxDiskBusy: 0.95 },
+}
+
+function clampRatio(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(Math.max(value, 0.3), 0.99)
+}
+
+function normalizeResourceGuardSettings(settings: Partial<ResourceGuardSettings> | undefined): ResourceGuardSettings {
+  const d = DEFAULT_RESOURCE_GUARD_SETTINGS
+  const t: Partial<ResourceGuardSettings['thresholds']> = settings?.thresholds ?? {}
+  return {
+    enabled: typeof settings?.enabled === 'boolean' ? settings.enabled : d.enabled,
+    thresholds: {
+      maxMemUsedRatio: clampRatio(t.maxMemUsedRatio, d.thresholds.maxMemUsedRatio),
+      maxCpuBusy: clampRatio(t.maxCpuBusy, d.thresholds.maxCpuBusy),
+      maxDiskBusy: clampRatio(t.maxDiskBusy, d.thresholds.maxDiskBusy),
+    },
+  }
+}
+
 const DEFAULT_OUTPUT_STYLE = 'default'
 const DEFAULT_OUTPUT_STYLE_OPTIONS: OutputStyleOption[] = [
   {
@@ -244,6 +270,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   updateProxy: DEFAULT_UPDATE_PROXY_SETTINGS,
   autoUpdateEnabled: true,
   network: DEFAULT_NETWORK_SETTINGS,
+  resourceGuards: DEFAULT_RESOURCE_GUARD_SETTINGS,
   cleanupPeriodDays: null,
   traceCapture: DEFAULT_TRACE_CAPTURE_SETTINGS,
   h5Access: DEFAULT_H5_ACCESS_SETTINGS,
@@ -332,6 +359,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         updateProxy: normalizeUpdateProxySettings(userSettings.updateProxy),
         autoUpdateEnabled: hydrateAutoUpdate ? lastPersistedAutoUpdateEnabled : get().autoUpdateEnabled,
         network: normalizeNetworkSettings(userSettings.network),
+        resourceGuards: normalizeResourceGuardSettings(userSettings.resourceGuards),
         cleanupPeriodDays: normalizeCleanupPeriodDays(userSettings.cleanupPeriodDays),
         traceCapture,
         h5Access: h5AccessResult.settings,
@@ -668,6 +696,18 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       await settingsApi.updateUser({ network: next })
     } catch (error) {
       set({ network: prev })
+      throw error
+    }
+  },
+
+  setResourceGuards: async (settings) => {
+    const prev = get().resourceGuards
+    const next = normalizeResourceGuardSettings(settings)
+    set({ resourceGuards: next })
+    try {
+      await settingsApi.updateUser({ resourceGuards: next })
+    } catch (error) {
+      set({ resourceGuards: prev })
       throw error
     }
   },
