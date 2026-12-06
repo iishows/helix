@@ -291,8 +291,12 @@ describe('ConversationService', () => {
   })
 
   test('buildChildEnv flushes desktop transcripts before the SDK reports turn completion (#1033)', async () => {
+    // These must be unset in the parent or buildChildEnv carries them into the
+    // non-SDK env, failing the toBeUndefined assertions below.
     const previous = process.env.CLAUDE_CODE_EAGER_FLUSH
+    const prevEmitState = process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
     delete process.env.CLAUDE_CODE_EAGER_FLUSH
+    delete process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
     resetTerminalShellEnvironmentCacheForTests()
     try {
       const service = new ConversationService() as any
@@ -317,6 +321,8 @@ describe('ConversationService', () => {
     } finally {
       if (previous === undefined) delete process.env.CLAUDE_CODE_EAGER_FLUSH
       else process.env.CLAUDE_CODE_EAGER_FLUSH = previous
+      if (prevEmitState === undefined) delete process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+      else process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = prevEmitState
       resetTerminalShellEnvironmentCacheForTests()
     }
   })
@@ -567,8 +573,17 @@ describe('ConversationService', () => {
   })
 
   test.each([1_800_000, 14_400_000, 21_600_000])('buildChildEnv raises all request budgets for a long local-model response (%i ms, #1307)', async timeoutMs => {
-    const prev = process.env.CLAUDE_STREAM_MAX_DURATION_MS
-    delete process.env.CLAUDE_STREAM_MAX_DURATION_MS
+    // buildChildEnv lets an inherited budget env win over settings, so clear any
+    // the developer's shell (or a prior test) exported or the settings value is
+    // masked by a stale default.
+    const budgetEnvKeys = [
+      'CLAUDE_STREAM_MAX_DURATION_MS',
+      'CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS',
+      'CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS',
+      'API_TIMEOUT_MS',
+    ] as const
+    const saved = budgetEnvKeys.map(key => [key, process.env[key]] as const)
+    for (const key of budgetEnvKeys) delete process.env[key]
     await fs.writeFile(
       path.join(tmpDir, 'settings.json'),
       JSON.stringify({ network: { aiRequestTimeoutMs: timeoutMs } }),
@@ -588,8 +603,10 @@ describe('ConversationService', () => {
       // A silent tool-argument gap is legitimate generation time too (#1536).
       expect(env.CLAUDE_STREAM_TOOL_INPUT_MAX_DURATION_MS).toBe(String(timeoutMs))
     } finally {
-      if (prev === undefined) delete process.env.CLAUDE_STREAM_MAX_DURATION_MS
-      else process.env.CLAUDE_STREAM_MAX_DURATION_MS = prev
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
     }
   })
 
