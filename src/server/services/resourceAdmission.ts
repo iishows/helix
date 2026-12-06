@@ -27,12 +27,12 @@ export type ResourceStats = {
 }
 
 export type AdmissionThresholds = {
-  /** Block when free memory drops below this. */
-  minFreeMemBytes: number
-  /** Block when busy CPU fraction rises above this. */
+  /** Block when memory usage rises above this fraction (0..1). */
+  maxMemUsedRatio: number
+  /** Block when busy CPU fraction rises above this (0..1). */
   maxCpuBusy: number
-  /** Block when free disk drops below this. */
-  minFreeDiskBytes: number
+  /** Block when disk usage rises above this fraction (0..1). */
+  maxDiskUsedRatio: number
 }
 
 export type AdmissionDecision = {
@@ -42,11 +42,12 @@ export type AdmissionDecision = {
   stats: ResourceStats
 }
 
+// All three signals use the same 80% usage watermark: admit while the machine
+// has meaningful headroom, park once any resource is more than 80% consumed.
 export const DEFAULT_ADMISSION_THRESHOLDS: AdmissionThresholds = {
-  // Leave a healthy margin: each CLI + its model stream can hold a few hundred MB.
-  minFreeMemBytes: 1_024 * 1_024 * 1_024, // 1 GiB
-  maxCpuBusy: 0.9,
-  minFreeDiskBytes: 2 * 1_024 * 1_024 * 1_024, // 2 GiB
+  maxMemUsedRatio: 0.8,
+  maxCpuBusy: 0.8,
+  maxDiskUsedRatio: 0.8,
 }
 
 type CpuSample = { idle: number; total: number }
@@ -152,9 +153,15 @@ export class ResourceAdmission {
   evaluate(): AdmissionDecision {
     const stats = this.readStats()
     const reasons: AdmissionDecision['reasons'] = []
-    if (stats.freeMemBytes < this.thresholds.minFreeMemBytes) reasons.push('low_memory')
+    const memUsedRatio = stats.totalMemBytes > 0
+      ? 1 - stats.freeMemBytes / stats.totalMemBytes
+      : null
+    if (memUsedRatio !== null && memUsedRatio > this.thresholds.maxMemUsedRatio) reasons.push('low_memory')
     if (stats.cpuBusy !== null && stats.cpuBusy > this.thresholds.maxCpuBusy) reasons.push('high_cpu')
-    if (stats.freeDiskBytes !== null && stats.freeDiskBytes < this.thresholds.minFreeDiskBytes) {
+    const diskUsedRatio = stats.totalDiskBytes !== null && stats.totalDiskBytes > 0 && stats.freeDiskBytes !== null
+      ? 1 - stats.freeDiskBytes / stats.totalDiskBytes
+      : null
+    if (diskUsedRatio !== null && diskUsedRatio > this.thresholds.maxDiskUsedRatio) {
       reasons.push('low_disk')
     }
     return { ok: reasons.length === 0, reasons, stats }
