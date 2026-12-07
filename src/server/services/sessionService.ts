@@ -972,6 +972,20 @@ export class SessionService {
     this.observedSharedMutationEpoch = sharedState.epoch
   }
 
+  /**
+   * Drop caches that can hold large parsed-transcript arrays so the memory
+   * watchdog's GC can actually reclaim them. Safe to call anytime: everything
+   * here is a cache that simply misses and reloads afterwards.
+   */
+  withdrawCachesForMemoryPressure(): void {
+    this.sessionListCache.clear()
+    this.sessionListSummaryCache.clear()
+    this.metadataProjectionCache.clear()
+    this.historyRecoveryCache.clear()
+    this.subagentLookupCache.clear()
+    this.uiFileHistoryReads.clear()
+  }
+
   private syncIndexedSessionTitle(sessionId: string, title: string): void {
     // Title entries are tiny, authoritative mutations. Patch an existing index
     // row immediately so a cold restart cannot briefly serve the older title

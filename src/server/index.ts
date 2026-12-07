@@ -15,6 +15,7 @@ import { countExternalMigrationProcesses } from './migrationInventory.js'
 import { handleMigrationRuntimeRequest, isMigrationRuntimePath } from './migrationRuntimeApi.js'
 import { quiesceTeamPlanRuntimesForMigration } from './services/teamPlanRuntime.js'
 import { applyResourceGuardSettings } from './services/resourceGuardSettings.js'
+import { memoryWatchdog } from './services/memoryWatchdog.js'
 import { ManagedSettingsService } from './services/managedSettingsService.js'
 import { resolveCors, withCors, type CorsResolution } from './middleware/cors.js'
 import { requireAuth, requireH5Token } from './middleware/auth.js'
@@ -286,6 +287,12 @@ export function startServer(port = PORT, host = HOST) {
   // Apply the user's saved resource-admission guard (enabled + thresholds) to
   // the live gate so settings persist across restarts.
   void applyResourceGuardSettings().catch(() => undefined)
+
+  // Long-running sessions accumulate off-heap memory (parsed transcripts, image
+  // buffers). Reclaim when RSS crosses a high-water mark instead of drifting
+  // toward "no free resources" until restart.
+  memoryWatchdog.setReclaimHook(() => sessionService.withdrawCachesForMemoryPressure())
+  memoryWatchdog.start()
 
   try {
     server = Bun.serve<WebSocketData>({
