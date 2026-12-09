@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SessionCollaborationService, projectCollaborationHistory, type SessionCollaborationDependencies, type CollaborationMessage } from './sessionCollaborationService.js'
+import { SessionCollaborationService, projectCollaborationHistory, COLLABORATION_MAX_WORKERS, type SessionCollaborationDependencies, type CollaborationMessage } from './sessionCollaborationService.js'
 import { ApiError } from '../middleware/errorHandler.js'
 
 let directory: string
@@ -51,19 +51,20 @@ describe('session collaboration', () => {
     expect(calls).toBe(1)
   })
 
-  test('shares three worker slots across nested delegation and releases them on completion', async () => {
-    const a = await service.create('root', { prompt: 'a' })
+  test('shares worker slots across nested delegation and releases them on completion', async () => {
+    const created = []
+    for (let i = 0; i < COLLABORATION_MAX_WORKERS - 1; i++) created.push(await service.create('root', { prompt: `w${i}` }))
+    const a = created[0]
     expect(a).toMatchObject({ state: 'running', delivery: 'accepted' })
-    await service.create('root', { prompt: 'b' })
     await service.create(a.sessionId, { prompt: 'nested' })
     const queued = await service.create('root', { prompt: 'queued' })
     expect(queued).toMatchObject({ state: 'queued', delivery: 'queued' })
-    expect(started).toHaveLength(3)
+    expect(started).toHaveLength(COLLABORATION_MAX_WORKERS)
     expect((await service.status()).members.find(member => member.sessionId === queued.sessionId)?.state).toBe('queued')
     await service.onSessionState(a.sessionId, 'completed', 'done', 'completion-1')
     expect(started.some(message => message.targetSessionId === queued.sessionId)).toBe(true)
     const snapshot = await service.status()
-    expect(snapshot.members.filter(member => member.sessionId !== 'root' && member.state === 'running')).toHaveLength(3)
+    expect(snapshot.members.filter(member => member.sessionId !== 'root' && member.state === 'running')).toHaveLength(COLLABORATION_MAX_WORKERS)
     expect(snapshot.messages.filter(message => message.id === 'completion-1')).toHaveLength(1)
     await service.onSessionState(a.sessionId, 'completed', 'done', 'completion-1')
     expect((await service.status()).messages.filter(message => message.id === 'completion-1')).toHaveLength(1)
@@ -241,13 +242,12 @@ describe('session collaboration', () => {
 
   test('permission-blocked workers retain a slot until their turn completes', async () => {
     const first = await service.create('root', { prompt: 'a' })
-    await service.create('root', { prompt: 'b' })
-    await service.create('root', { prompt: 'c' })
-    const fourth = await service.create('root', { prompt: 'd' })
+    for (let i = 2; i <= COLLABORATION_MAX_WORKERS; i++) await service.create('root', { prompt: `w${i}` })
+    const extra = await service.create('root', { prompt: 'd' })
     await service.onSessionState(first.sessionId, 'blocked', 'Permission needed')
-    expect(started.some(message => message.targetSessionId === fourth.sessionId)).toBe(false)
+    expect(started.some(message => message.targetSessionId === extra.sessionId)).toBe(false)
     await service.onSessionState(first.sessionId, 'running')
-    expect((await service.status()).members.filter(member => member.parentSessionId && member.state === 'running')).toHaveLength(3)
+    expect((await service.status()).members.filter(member => member.parentSessionId && member.state === 'running')).toHaveLength(COLLABORATION_MAX_WORKERS)
   })
 
   test('two waiting peers return promptly when either receives a message', async () => {
@@ -297,14 +297,13 @@ describe('session collaboration', () => {
 
   test('nested waits report capacity deadlock immediately without oversubscribing worker slots', async () => {
     const parent = await service.create('root', { prompt: 'worker1' })
-    await service.create('root', { prompt: 'worker2' })
-    await service.create('root', { prompt: 'worker3' })
+    for (let i = 2; i <= COLLABORATION_MAX_WORKERS; i++) await service.create('root', { prompt: `worker${i}` })
     const nested = await service.create(parent.sessionId, { prompt: 'nested' })
     const revision = (await service.status()).revision
     const response = await service.wait(revision, [nested.sessionId], 60_000, undefined, parent.sessionId)
     expect(response.waitReason).toBe('capacity_blocked')
     expect(response.guidance).toContain('End the current turn')
-    expect(started).toHaveLength(3)
+    expect(started).toHaveLength(COLLABORATION_MAX_WORKERS)
     await service.onSessionState(parent.sessionId, 'completed', 'Delegated pending work')
     expect(started.some(message => message.targetSessionId === nested.sessionId)).toBe(true)
   })
@@ -332,7 +331,7 @@ describe('session collaboration', () => {
     const first = await service.create('root', { prompt: 'started' })
     const consumed = await service.create('root', { prompt: 'consumed' })
     await service.onMessageConsumed(consumed.messageId)
-    await service.create('root', { prompt: 'third' })
+    for (let i = 3; i <= COLLABORATION_MAX_WORKERS; i++) await service.create('root', { prompt: `task ${i}` })
     const queued = await service.create('root', { prompt: 'queued' })
     await service.stopGroup('root')
     expect(service.canDeliver(first.messageId)).toBe(false)
@@ -347,7 +346,7 @@ describe('session collaboration', () => {
     await service.resume(queued.sessionId)
     messages = (await service.status()).messages
     expect(messages.find(message => message.id === queued.messageId)?.status).toBe('cancelled')
-    expect(started).toHaveLength(3)
+    expect(started).toHaveLength(COLLABORATION_MAX_WORKERS)
     expect(injected).toHaveLength(0)
   })
 
@@ -434,10 +433,11 @@ describe('session collaboration', () => {
 })
 
 describe('reviewed admission and cancellation invariants', () => {
-  test('manual turns cannot claim a fourth worker slot and failed admission releases its reservation', async () => {
-    for (let i = 0; i < 4; i++) await service.create('root', { prompt: `task ${i}` })
-    await expect(service.admitUserTurn('child-4')).rejects.toThrow('worker')
-    expect((await service.status()).members.find(m => m.sessionId === 'child-4')?.state).toBe('queued')
+  test('manual turns cannot claim a worker slot beyond the cap and failed admission releases its reservation', async () => {
+    for (let i = 0; i < COLLABORATION_MAX_WORKERS + 1; i++) await service.create('root', { prompt: `task ${i}` })
+    const overflow = `child-${COLLABORATION_MAX_WORKERS + 1}`
+    await expect(service.admitUserTurn(overflow)).rejects.toThrow('worker')
+    expect((await service.status()).members.find(m => m.sessionId === overflow)?.state).toBe('queued')
     await service.onStopped('child-1')
     const lease = await service.admitUserTurn('child-1')
     expect((await service.status()).members.find(m => m.sessionId === 'child-1')?.state).toBe('running')
@@ -526,12 +526,13 @@ test('a group cancellation epoch remains effective after the parent resumes duri
 })
 
 test('simultaneous manual admissions compete atomically for the final slot', async () => {
-  for (let i = 0; i < 4; i++) await service.create('root', { prompt: `task ${i}` })
+  for (let i = 0; i < COLLABORATION_MAX_WORKERS + 1; i++) await service.create('root', { prompt: `task ${i}` })
   await service.onStopped('child-1')
-  const outcomes = await Promise.allSettled([service.admitUserTurn('child-1'), service.admitUserTurn('child-4')])
+  const overflow = `child-${COLLABORATION_MAX_WORKERS + 1}`
+  const outcomes = await Promise.allSettled([service.admitUserTurn('child-1'), service.admitUserTurn(overflow)])
   expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1)
   const snapshot = await service.status()
-  expect(snapshot.members.filter(member => member.sessionId !== 'root' && member.state === 'running')).toHaveLength(3)
+  expect(snapshot.members.filter(member => member.sessionId !== 'root' && member.state === 'running')).toHaveLength(COLLABORATION_MAX_WORKERS)
 })
 
 

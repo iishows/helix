@@ -76,6 +76,8 @@ type StoredBatch = SessionDelegationBatch & { input: string; stopEpoch: number }
 type Store = { batches?: Record<string, StoredBatch>; modelChanges?: Record<string, SessionModelChange & { input: string; continuations?: string[]; stopEpoch?: number }>; version: 1; revision: number; members: Record<string, CollaborationMember>; messages: CollaborationMessage[]; stopEpochs?: Record<string, number>; creations?: Record<string, { input: string; rootSessionId?: string; stopEpoch?: number; result?: { sessionId: string; workDir?: string; messageId: string; title?: string }; failure?: { message: string; code: string; status: number } }> }
 /** Pages one ReadSession cursor chain may serve before it stops instead of walking the whole transcript. */
 export const COLLABORATION_READ_MAX_PAGES = 8
+/** Maximum concurrently running child (worker) sessions per collaboration root. */
+export const COLLABORATION_MAX_WORKERS = 8
 export const COLLABORATION_WAIT_MIN_MS = 10_000
 export const COLLABORATION_WAIT_DEFAULT_MS = 30_000
 export const COLLABORATION_WAIT_MAX_MS = 300_000
@@ -745,8 +747,8 @@ export class SessionCollaborationService {
       const capacityUsed = workers.filter(member => member.state === 'running' || member.state === 'blocked').length
       const awaitedIds = sessionIds && new Set(sessionIds)
       const queuedTarget = workers.some(member => member.state === 'queued' && (!awaitedIds || awaitedIds.has(member.sessionId)))
-      if (capacityUsed >= 3 && queuedTarget) return noteTimeout({ ...this.projectWait(current, afterRevision), waitReason: 'capacity_blocked',
-        guidance: 'The three worker slots are occupied, including this turn. End the current turn to release its slot. Queued sessions will then start and automatically report completion or blockage; calling WaitSessions again does not release capacity.' })
+      if (capacityUsed >= COLLABORATION_MAX_WORKERS && queuedTarget) return noteTimeout({ ...this.projectWait(current, afterRevision), waitReason: 'capacity_blocked',
+        guidance: `All ${COLLABORATION_MAX_WORKERS} worker slots are occupied, including this turn. End the current turn to release its slot. Queued sessions will then start and automatically report completion or blockage; calling WaitSessions again does not release capacity.` })
     }
     if (current.revision > afterRevision) return noteTimeout(this.projectWait(current, afterRevision))
     await new Promise<void>((resolve, reject) => {
@@ -867,7 +869,7 @@ export class SessionCollaborationService {
       const member = this.ensureMember(sessionId)
       const previous = this.userAdmissions.get(sessionId)?.previous ?? { state: member.state, stopped: member.stopped }
       const workers = Object.values(this.store.members).filter(other => other.rootSessionId === member.rootSessionId && other.sessionId !== other.rootSessionId && other.sessionId !== sessionId && (other.state === 'running' || other.state === 'blocked')).length
-      if (member.sessionId !== member.rootSessionId && workers >= 3) throw new ApiError(409, 'All three worker slots are occupied. Wait for a worker to finish before sending this turn.', 'SESSION_WORKER_CAPACITY')
+      if (member.sessionId !== member.rootSessionId && workers >= COLLABORATION_MAX_WORKERS) throw new ApiError(409, `All ${COLLABORATION_MAX_WORKERS} worker slots are occupied. Wait for a worker to finish before sending this turn.`, 'SESSION_WORKER_CAPACITY')
       member.state = 'running'
       member.stopped = false
       this.userAdmissions.set(sessionId, { token, previous })
@@ -960,7 +962,7 @@ export class SessionCollaborationService {
           if (liveState === 'blocked') continue
           const running = liveState ? liveState === 'running' : member.state === 'running'
           const activeWorkers = Object.values(this.store.members).filter(other => other.rootSessionId === member.rootSessionId && other.sessionId !== other.rootSessionId && (other.state === 'running' || other.state === 'blocked')).length
-          if (!running && member.sessionId !== member.rootSessionId && activeWorkers >= 3) continue
+          if (!running && member.sessionId !== member.rootSessionId && activeWorkers >= COLLABORATION_MAX_WORKERS) continue
           message.status = 'accepted'
           member.state = 'running'
           return { message, running }
