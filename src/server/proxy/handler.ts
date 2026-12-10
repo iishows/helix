@@ -21,6 +21,7 @@ import type { ProviderAuthStrategy } from '../types/provider.js'
 import { resolvePromptCacheKey } from './promptCacheKey.js'
 import {
   getOpenAIChatImageContentMode,
+  isOpenAIChatImageFetchFailure,
   isOpenAIChatImageRejection,
   rememberOpenAIChatTextOnlyModel,
 } from './openaiChatImageSupport.js'
@@ -739,6 +740,7 @@ async function handleOpenaiChat(
   upstreamHeaders: Record<string, string> = {},
   imageContentModeOverride?: OpenAIChatImageContentMode,
   rejectedReasoningFields: ReadonlySet<OpenAIChatReasoningField> = new Set(),
+  inlineOffloadedImages = false,
 ): Promise<Response> {
   const knownDeepSeekHost = shouldUseDeepSeekReasoningCompat(baseUrl)
   const reasoningProfile = resolveModelReasoningProfile(body.model, 'openai_chat')
@@ -754,6 +756,7 @@ async function handleOpenaiChat(
     passThinkingToggle: knownDeepSeekHost && !unsupportedReasoningFields.has('thinking'),
     passReasoningEffort: !unsupportedReasoningFields.has('reasoning_effort'),
     imageContentMode,
+    inlineOffloadedImages,
   })
   if (traceContext) {
     traceContext.protocolTrace = new ProtocolTraceObserver('openai_chat', transformed,
@@ -841,6 +844,44 @@ async function handleOpenaiChat(
           type: 'openai_chat_image_input_disabled',
           severity: 'info',
           summary: `Upstream rejected image input for ${body.model}; images are omitted for this model for 30 minutes`,
+          details: { model: body.model, upstreamUrl: url, httpStatus: upstream.status, upstreamError: errText.slice(0, 500) },
+        })
+      }
+      return resent
+    }
+    // The upstream could not download an offloaded image URL (403/404/dead
+    // link). Nothing was generated yet, so resend once with the original bytes
+    // inlined when this process still holds them. Unlike the text-only fallback
+    // this is not remembered: the failure belongs to the link, not the model.
+    if (
+      !inlineOffloadedImages &&
+      imageContentMode === 'vision' &&
+      isOpenAIChatImageFetchFailure(upstream.status, errText, transformed)
+    ) {
+      if (traceContext) {
+        recordProxyTraceInBackground({
+          context: traceContext,
+          callId: traceCallId,
+          model: body.model,
+          upstreamUrl: url,
+          upstreamRequest: transformed,
+          requestHeaders: upstreamRequestHeaders,
+          startedAt,
+          startedAtMs,
+          responseStatus: upstream.status,
+          upstreamResponseBody: errText,
+          responseHeaders: upstream.headers,
+        })
+      }
+      const resent = await handleOpenaiChat(
+        body, baseUrl, apiKey, isStream, networkSettings, traceContext, requestOptions, upstreamHeaders,
+        imageContentMode, unsupportedReasoningFields, true,
+      )
+      if (resent.ok) {
+        void diagnosticsService.recordEvent({
+          type: 'openai_chat_image_url_inlined',
+          severity: 'info',
+          summary: `Upstream could not download an image URL for ${body.model}; resent with inline bytes`,
           details: { model: body.model, upstreamUrl: url, httpStatus: upstream.status, upstreamError: errText.slice(0, 500) },
         })
       }

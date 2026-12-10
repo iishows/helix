@@ -3,6 +3,7 @@ import {
   clearMediaOffloadCache,
   offloadSource,
   offloadSources,
+  recoverInlineSource,
   resolveMediaOffloadConfig,
   uploadImageToGateway,
 } from './mediaOffload.js'
@@ -207,6 +208,33 @@ describe('offloadSources', () => {
     const result = await offloadSources(undefined, sources, { minBytes: 1 })
     expect(result.sources).toBe(sources)
     expect(result.savedBytes).toBe(0)
+  })
+})
+
+describe('recoverInlineSource', () => {
+  const config = { baseUrl: 'https://router.doitx.ai', token: 'sk-test' }
+
+  test('returns the original base64 behind an offloaded URL', async () => {
+    fakeGateway()
+    const source = { type: 'base64' as const, media_type: 'image/png', data: VALID_PNG_BASE64 }
+    const { source: offloaded } = await offloadSource(config, source, { minBytes: 1024 })
+    expect(offloaded.type).toBe('url')
+
+    const inline = recoverInlineSource((offloaded as { type: 'url'; url: string }).url)
+    expect(inline).toEqual({ type: 'base64', media_type: 'image/png', data: VALID_PNG_BASE64 })
+  })
+
+  test('returns undefined for a URL this process never uploaded', () => {
+    expect(recoverInlineSource('https://cos.example.com/unknown.png')).toBeUndefined()
+  })
+
+  test('is cleared along with the URL cache', async () => {
+    fakeGateway()
+    const source = { type: 'base64' as const, media_type: 'image/png', data: VALID_PNG_BASE64 }
+    const { source: offloaded } = await offloadSource(config, source, { minBytes: 1024 })
+    const url = (offloaded as { type: 'url'; url: string }).url
+    clearMediaOffloadCache()
+    expect(recoverInlineSource(url)).toBeUndefined()
   })
 })
 

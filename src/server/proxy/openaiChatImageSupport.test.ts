@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
   getOpenAIChatImageContentMode,
+  isOpenAIChatImageFetchFailure,
   isOpenAIChatImageRejection,
   rememberOpenAIChatTextOnlyModel,
   resetOpenAIChatImageSupportForTests,
@@ -63,6 +64,44 @@ describe('isOpenAIChatImageRejection', () => {
     expect(isOpenAIChatImageRejection(500, refusal, withImage)).toBe(false)
     expect(isOpenAIChatImageRejection(429, refusal, withImage)).toBe(false)
     expect(isOpenAIChatImageRejection(400, refusal, withoutImage)).toBe(false)
+  })
+})
+
+describe('isOpenAIChatImageFetchFailure', () => {
+  test('accepts an upstream report that it could not download the image URL', () => {
+    const failures = [
+      'Failed to download image: source returned status code: 403. Check source permissions, URL validity and availability, then retry.',
+      'Failed to download image: source returned status code: 404',
+      'Provider API error: could not fetch image from url',
+      'unable to load image from the given url (timeout)',
+      'The request parameter image_url is invalid or missing.',
+    ]
+    for (const text of failures) {
+      expect(isOpenAIChatImageFetchFailure(400, text, withImage)).toBe(true)
+    }
+    expect(isOpenAIChatImageFetchFailure(422, failures[0]!, withImage)).toBe(true)
+  })
+
+  test('ignores a request that carried no images', () => {
+    expect(
+      isOpenAIChatImageFetchFailure(400, 'Failed to download image: 403', withoutImage),
+    ).toBe(false)
+  })
+
+  test('does not claim a text-only model refusal', () => {
+    // No fetch verb / status: this is the model lacking vision, handled by the
+    // separate text-only fallback.
+    expect(
+      isOpenAIChatImageFetchFailure(
+        400,
+        'unknown variant `image_url`, expected `text` at line 1 column 120',
+        withImage,
+      ),
+    ).toBe(false)
+  })
+
+  test('ignores non-400/422 statuses', () => {
+    expect(isOpenAIChatImageFetchFailure(500, 'Failed to download image: 403', withImage)).toBe(false)
   })
 })
 

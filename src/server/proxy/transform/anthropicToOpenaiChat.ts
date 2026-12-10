@@ -15,6 +15,7 @@ import type {
   OpenAITool,
 } from './types.js'
 import { stripLeadingBillingHeader } from './billingHeader.js'
+import { recoverInlineSource } from '../../../utils/mediaOffload.js'
 import { normalizeOpenAIReasoningEffort } from './effort.js'
 import { resolveRequestCompatibility, type RequestCompatibilityOptions } from './requestCompatibility.js'
 
@@ -32,6 +33,9 @@ export type OpenAIChatTransformOptions = RequestCompatibilityOptions & {
   passReasoningEffort?: boolean
   passSamplingParams?: boolean
   imageContentMode?: OpenAIChatImageContentMode
+  // Retry path: substitute inline base64 for offloaded image URLs whose bytes
+  // this process still holds, after the upstream failed to download the URL.
+  inlineOffloadedImages?: boolean
 }
 
 // Synthetic degradation text carries its own separators: the parts are
@@ -177,7 +181,7 @@ function convertMessage(
   }
 
   if (msg.role === 'user') {
-    convertUserMessage(content, output, options.imageContentMode ?? 'vision')
+    convertUserMessage(content, output, options.imageContentMode ?? 'vision', options.inlineOffloadedImages === true)
   } else {
     convertAssistantMessage(content, output, options)
   }
@@ -201,6 +205,7 @@ function convertUserMessage(
   blocks: AnthropicContentBlock[],
   output: OpenAIChatMessage[],
   imageContentMode: OpenAIChatImageContentMode,
+  inlineOffloaded = false,
 ): void {
   const leadingUserParts: Array<UserTextPart> = []
   const trailingUserParts: Array<UserTextPart> = []
@@ -223,7 +228,7 @@ function convertUserMessage(
       } else {
         target.push(imageContentMode === 'text_only'
           ? { type: 'text', text: OMITTED_IMAGE_TEXT }
-          : { type: 'image_url', image_url: toImageUrl(block) })
+          : { type: 'image_url', image_url: toImageUrl(block, inlineOffloaded) })
       }
       continue
     }
@@ -239,7 +244,7 @@ function convertUserMessage(
         // Title/context are model-visible metadata, kept as a synthetic prefix.
         target.push(syntheticText(`${documentProvenanceText(block)}${block.source.data}`, imageContentMode))
       } else if (block.source.type === 'content') {
-        const degraded = documentContentToParts(block)
+        const degraded = documentContentToParts(block, inlineOffloaded)
         if (imageContentMode === 'text_only') {
           // Collapse the document's degraded parts into one synthetic part:
           // the internal text keeps its exact bytes, while the document as a
@@ -270,7 +275,7 @@ function convertUserMessage(
     if (block.type !== 'tool_result') continue
 
     sawToolResult = true
-    const { resultText, mediaParts } = toolResultToParts(block, imageContentMode)
+    const { resultText, mediaParts } = toolResultToParts(block, imageContentMode, inlineOffloaded)
     toolMessages.push({
       role: 'tool',
       tool_call_id: block.tool_use_id,
@@ -373,6 +378,7 @@ function joinUserTextParts(parts: Array<Extract<UserTextPart, { type: 'text' }>>
 function toolResultToParts(
   block: Extract<AnthropicContentBlock, { type: 'tool_result' }>,
   imageContentMode: OpenAIChatImageContentMode,
+  inlineOffloaded = false,
 ): { resultText: string; mediaParts: OpenAIChatContentPart[] } {
   const content = typeof block.content === 'string' ? [{ type: 'text' as const, text: block.content }] : block.content
   const textParts: string[] = []
@@ -425,7 +431,7 @@ function toolResultToParts(
         pendingDocumentBoundary = false
         textParts.push(OMITTED_IMAGE_TEXT)
       } else {
-        mediaParts.push({ type: 'image_url', image_url: toImageUrl(resultBlock) })
+        mediaParts.push({ type: 'image_url', image_url: toImageUrl(resultBlock, inlineOffloaded) })
       }
     } else if (resultBlock.type === 'document') {
       // Documents degrade to text where possible. Plain text sources and text
@@ -444,7 +450,7 @@ function toolResultToParts(
         // (citations/RAG); keep the text in the tool message and lift the
         // images with the other tool-result media. Text/image order within
         // each group is preserved.
-        for (const part of documentContentToParts(resultBlock)) {
+        for (const part of documentContentToParts(resultBlock, inlineOffloaded)) {
           if (part.type === 'image_url') {
             if (imageContentMode === 'text_only') textParts.push(OMITTED_IMAGE_TEXT)
             else mediaParts.push(part)
@@ -525,6 +531,7 @@ function documentToTextReference(
  */
 function documentContentToParts(
   block: Extract<AnthropicContentBlock, { type: 'document' }>,
+  inlineOffloaded = false,
 ): OpenAIChatContentPart[] {
   const source = block.source
   const parts: OpenAIChatContentPart[] = []
@@ -544,7 +551,7 @@ function documentContentToParts(
         // endpoints; the degraded notice carries its own separators.
         parts.push({ type: 'text', text: '\n[Image omitted from document content]\n' })
       } else {
-        parts.push({ type: 'image_url', image_url: toImageUrl(part) })
+        parts.push({ type: 'image_url', image_url: toImageUrl(part, inlineOffloaded) })
       }
     }
   }
@@ -566,15 +573,27 @@ export function documentProvenanceText(document: { title?: string; context?: str
   return lines.length > 0 ? `${lines.join('\n')}\n` : ''
 }
 
-function toImageUrl(block: Extract<AnthropicContentBlock, { type: 'image' }>): { url: string } {
+// When the upstream cannot download an offloaded image URL, the request is
+// retried with the original bytes inlined instead. The flag is threaded through
+// options so the retry's transform substitutes base64 for URL sources that
+// this process can still recover from.
+function toImageUrl(
+  block: Extract<AnthropicContentBlock, { type: 'image' }>,
+  inlineOffloaded = false,
+): { url: string } {
   const source = block.source
   if (source.type === 'file') {
     // Unreachable: callers degrade file-based sources to a text notice first.
     throw new Error('file-based image source cannot be converted to a URL')
   }
-  return source.type === 'url'
-    ? { url: source.url }
-    : { url: `data:${source.media_type};base64,${source.data}` }
+  if (source.type === 'url') {
+    if (inlineOffloaded) {
+      const inline = recoverInlineSource(source.url)
+      if (inline) return { url: `data:${inline.media_type};base64,${inline.data}` }
+    }
+    return { url: source.url }
+  }
+  return { url: `data:${source.media_type};base64,${source.data}` }
 }
 
 /**

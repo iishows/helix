@@ -48,24 +48,50 @@ const CACHE_MAX_ENTRIES = 512
 // sha256(base64) -> public URL. Bounded, and never persisted: media only lives
 // inside the process that produced it.
 const urlCache = new Map<string, string>()
+// public URL -> original base64 + media type. Bounded. Lets a caller holding
+// only the offloaded URL restore the inline body when the upstream refuses the
+// URL (its download failed), so the image can still be delivered.
+const sourceCache = new Map<string, { mediaType: string; data: string }>()
 
 function cacheKey(mediaType: string, data: string): string {
   return `${mediaType}:${createHash('sha256').update(data).digest('hex')}`
 }
 
-function rememberUrl(key: string, url: string): void {
+function rememberUrl(key: string, url: string, mediaType: string, data: string): void {
   urlCache.delete(key)
   urlCache.set(key, url)
+  sourceCache.delete(url)
+  sourceCache.set(url, { mediaType, data })
   while (urlCache.size > CACHE_MAX_ENTRIES) {
     const oldest = urlCache.keys().next().value
     if (oldest === undefined) break
     urlCache.delete(oldest)
+  }
+  while (sourceCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = sourceCache.keys().next().value
+    if (oldest === undefined) break
+    sourceCache.delete(oldest)
   }
 }
 
 /** Test seam; also lets a config reload start from a clean slate. */
 export function clearMediaOffloadCache(): void {
   urlCache.clear()
+  sourceCache.clear()
+}
+
+/**
+ * The original inline image behind an offloaded URL this process uploaded, so a
+ * caller can fall back to inline base64 delivery when the upstream reports it
+ * could not download the URL. Undefined when this process never uploaded it
+ * (e.g. a URL read back from a persisted transcript).
+ */
+export function recoverInlineSource(
+  url: string,
+): { type: 'base64'; media_type: string; data: string } | undefined {
+  const entry = sourceCache.get(url)
+  if (!entry) return undefined
+  return { type: 'base64', media_type: entry.mediaType, data: entry.data }
 }
 
 /**
@@ -292,7 +318,7 @@ export async function offloadSource(
 
   const { url, sessionId } = await uploadImageToGateway(config, source.media_type, data, options)
   if (!url) return { source, savedBytes: 0, sessionId }
-  rememberUrl(key, url)
+  rememberUrl(key, url, source.media_type, data)
   return {
     source: { type: 'url', url },
     savedBytes: Math.max(0, data.length - url.length),
