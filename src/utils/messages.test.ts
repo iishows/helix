@@ -4,6 +4,7 @@ import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import { BUSINESS_ERROR_CODES } from '../constants/businessErrors.js'
 import {
   getAssistantMessageFromError,
+  getImageFetchFailedErrorMessage,
   getImageTooLargeErrorMessage,
 } from '../services/api/errors.js'
 import type { Tool } from '../Tool.js'
@@ -444,6 +445,51 @@ describe('normalizeMessagesForAPI after a request-too-large rejection', () => {
 
     expect(imagesIn(blocks)).toHaveLength(0)
     expect(placeholdersIn(blocks)).toHaveLength(2)
+  })
+
+  test('strips an image nested in a tool_result after an image-fetch failure', () => {
+    // A Read of an image offloads it to a URL that lives inside tool_result.
+    // When that URL stops resolving, the failed anchor must clear the nested
+    // image so the dead link is not re-sent every turn.
+    const offloaded = createUserMessage({
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'read-1',
+          content: [
+            {
+              type: 'image',
+              source: {
+                type: 'url',
+                url: 'https://cos.example.com/expired.png',
+                media_type: 'image/png',
+              },
+            },
+          ],
+        },
+      ] as ContentBlockParam[],
+    })
+    const anchor = createAssistantAPIErrorMessage({
+      content: getImageFetchFailedErrorMessage(),
+      businessErrorCode: BUSINESS_ERROR_CODES.IMAGE_FETCH_FAILED,
+    })
+
+    const blocks = allBlocks(
+      normalizeMessagesForAPI([
+        assistant('a0', [toolUse('read-1')]),
+        offloaded,
+        anchor,
+        createUserMessage({ content: 'continue' }),
+      ]),
+    )
+
+    expect(imagesIn(blocks)).toHaveLength(0)
+    // The tool_result itself survives so tool_use/tool_result pairing holds.
+    const toolResultBlock = blocks.find(
+      b => b.type === 'tool_result' && b.tool_use_id === 'read-1',
+    ) as ApiBlock | undefined
+    expect(toolResultBlock).toBeDefined()
+    expect(placeholdersIn(blocks).length).toBeGreaterThanOrEqual(1)
   })
 
   test('other media rejections stay scoped to the turn they followed', () => {

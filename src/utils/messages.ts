@@ -2284,14 +2284,44 @@ export function normalizeMessagesForAPI(
           if (typesToStrip) {
             const content = normalizedMessage.message.content
             if (Array.isArray(content)) {
-              const filtered = content.filter(
-                block => !typesToStrip.has(block.type),
-              )
+              // Strip both top-level media blocks and media nested inside a
+              // tool_result's content array. A Read of an image offloads it to a
+              // URL that lives inside tool_result.content; if that URL later
+              // fails to fetch, filtering only top-level block types would leave
+              // the dead URL in history and re-send it every turn. Preserve the
+              // tool_result block itself so tool_use/tool_result pairing holds,
+              // and leave a text marker where media was removed.
+              let strippedMedia = false
+              const filtered = content.flatMap(block => {
+                if (typesToStrip.has(block.type)) {
+                  strippedMedia = true
+                  return []
+                }
+                if (
+                  block.type === 'tool_result' &&
+                  Array.isArray(block.content)
+                ) {
+                  let nestedChanged = false
+                  const nested = block.content.map(item => {
+                    if (!typesToStrip.has(item.type)) return item
+                    nestedChanged = true
+                    return {
+                      type: 'text' as const,
+                      text: item.type === 'image' ? '[image]' : '[document]',
+                    }
+                  })
+                  if (nestedChanged) {
+                    strippedMedia = true
+                    return [{ ...block, content: nested }]
+                  }
+                }
+                return [block]
+              })
               if (filtered.length === 0) {
                 // All content blocks were stripped; skip this message entirely
                 return
               }
-              if (filtered.length < content.length) {
+              if (strippedMedia || filtered.length < content.length) {
                 normalizedMessage = {
                   ...normalizedMessage,
                   message: {
