@@ -78,34 +78,3 @@ function requestCarriesImages(request: OpenAIChatRequest): boolean {
 export function resetOpenAIChatImageSupportForTests(): void {
   textOnlyModelsUntil.clear()
 }
-
-// The upstream failed to FETCH an image URL we sent (403/404/410/timeout,
-// dead/private/hotlink-protected link) or found the image_url reference unusable.
-// Distinct from a text-only model and from size/count limits: the model accepts
-// images, it just could not download this one. Retrying with the original bytes
-// inlined fixes it.
-const IMAGE_FETCH_VERB = new RegExp([
-  String.raw`failed to (?:download|fetch|retrieve|load)`,
-  String.raw`(?:download|fetch|retrieve|load)\w*\s+image\b`,
-  String.raw`\bimage\b[^.]*\b(?:could not|cannot|can't|unable to)\b[^.]*\b(?:download|fetch|retrieve|load|access)`,
-  String.raw`\bimage_url\b[^.]*\b(?:invalid|missing|malformed|unusable|unreadable|broken|unreachable)\b`,
-].join('|'), 'i')
-
-/**
- * Whether a failed upstream response is "could not download the image URL".
- * Requires the request to actually carry image parts and the error text to
- * describe a fetch failure (not "model lacks vision", which is handled by the
- * text-only fallback, and not a size/count limit). The verb phrase alone is a
- * strong signal — "failed to download image", "could not fetch image",
- * "image_url is invalid" — so no extra status token is required.
- */
-export function isOpenAIChatImageFetchFailure(
-  status: number,
-  errorText: string,
-  request: OpenAIChatRequest,
-): boolean {
-  if (status !== 400 && status !== 422) return false
-  if (!requestCarriesImages(request)) return false
-  if (isUnsupportedImageInputErrorMessage(errorText)) return false
-  return IMAGE_FETCH_VERB.test(errorText)
-}

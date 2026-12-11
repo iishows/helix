@@ -225,7 +225,7 @@ describe('recoverInlineSource', () => {
   })
 
   test('returns undefined for a URL this process never uploaded', () => {
-    expect(recoverInlineSource('https://cos.example.com/unknown.png')).toBeUndefined()
+    expect(recoverInlineSource(PUBLIC_URL)).toBeUndefined()
   })
 
   test('is cleared along with the URL cache', async () => {

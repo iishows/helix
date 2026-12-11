@@ -86,6 +86,7 @@ import {
   stripCallerFieldFromAssistantMessage,
   stripToolReferenceBlocksFromUserMessage,
 } from "../../utils/messages.js";
+import { recoverInlineSource } from "../../utils/mediaOffload.js";
 import {
   getDefaultOpusModel,
   getDefaultSonnetModel,
@@ -1135,6 +1136,70 @@ export function stripExcessMediaItems(
   }) as (UserMessage | AssistantMessage)[];
 }
 
+/**
+ * Media offload uploads an image and leaves only a URL in the transcript, which
+ * the upstream is expected to download. Through the official gateway that
+ * download can fail (private/expired/hotlink-protected storage), and the request
+ * is rejected with "could not be downloaded". Offload runs in this CLI process,
+ * which still holds the original bytes, while the protocol conversion runs in
+ * the separate server process — so the server cannot recover them. Substitute
+ * the inline base64 back here, before the request leaves the CLI, so the upstream
+ * never has to fetch the URL. URLs this process never uploaded (e.g. read back
+ * from a persisted transcript) are left as-is.
+ */
+export function restoreOffloadedImageSources(
+  messages: (UserMessage | AssistantMessage)[],
+): (UserMessage | AssistantMessage)[] {
+  const restoreImage = (block: BetaContentBlockParam): BetaContentBlockParam => {
+    if (block.type !== "image") return block;
+    const source = block.source;
+    if (source.type !== "url") return block;
+    const inline = recoverInlineSource(source.url);
+    if (!inline) return block;
+    const next: BetaImageBlockParam = {
+      ...block,
+      source: {
+        type: "base64",
+        media_type: inline.media_type as BetaImageBlockParam["source"]["media_type"],
+        data: inline.data,
+      },
+    };
+    return next;
+  };
+
+  let changed = false;
+  const restored = messages.map((msg) => {
+    const content = msg.message.content;
+    if (!Array.isArray(content)) return msg;
+    let messageChanged = false;
+    const nextContent = content.map((block) => {
+      const direct = restoreImage(block);
+      if (direct !== block) {
+        messageChanged = true;
+        return direct;
+      }
+      if (isToolResult(block) && Array.isArray(block.content)) {
+        let nestedChanged = false;
+        const nested = block.content.map((inner) => {
+          const restoredInner = restoreImage(inner as BetaContentBlockParam);
+          if (restoredInner !== inner) nestedChanged = true;
+          return restoredInner as typeof inner;
+        });
+        if (nestedChanged) {
+          messageChanged = true;
+          return { ...block, content: nested };
+        }
+      }
+      return block;
+    });
+    if (!messageChanged) return msg;
+    changed = true;
+    return { ...msg, message: { ...msg.message, content: nextContent } };
+  });
+
+  return changed ? (restored as (UserMessage | AssistantMessage)[]) : messages;
+}
+
 async function* queryModel(
   messages: Message[],
   systemPrompt: SystemPrompt,
@@ -1497,6 +1562,11 @@ async function* queryModel(
   logEvent("tengu_api_after_normalize", {
     postNormalizedMessageCount: messagesForAPI.length,
   });
+
+  // Put back the bytes behind offloaded image URLs this process still holds, so
+  // the upstream never has to download them (a private/expired link fails with
+  // "could not be downloaded"). No-op when nothing was offloaded.
+  messagesForAPI = restoreOffloadedImageSources(messagesForAPI);
 
   // Compute fingerprint from first user message for attribution.
   // Must run BEFORE injecting synthetic messages (e.g. deferred tool names)

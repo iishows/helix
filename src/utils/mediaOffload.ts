@@ -45,39 +45,62 @@ export type MediaOffloadConfig = {
 }
 
 const CACHE_MAX_ENTRIES = 512
+// Restoring an offloaded URL needs its original bytes back, so unlike the URL
+// cache this one holds full base64 bodies. Bound it by total bytes: a few large
+// screenshots must not pin hundreds of megabytes for the life of the process.
+const SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024
 // sha256(base64) -> public URL. Bounded, and never persisted: media only lives
 // inside the process that produced it.
 const urlCache = new Map<string, string>()
-// public URL -> original base64 + media type. Bounded. Lets a caller holding
-// only the offloaded URL restore the inline body when the upstream refuses the
-// URL (its download failed), so the image can still be delivered.
-const sourceCache = new Map<string, { mediaType: string; data: string }>()
+// public URL -> original base64 + media type. Lets a caller holding only the
+// offloaded URL restore the inline body when the upstream cannot download it.
+const sourceCache = new Map<string, { mediaType: string; data: string; bytes: number }>()
+let sourceCacheBytes = 0
 
 function cacheKey(mediaType: string, data: string): string {
   return `${mediaType}:${createHash('sha256').update(data).digest('hex')}`
 }
 
+function evictSources(): void {
+  while (sourceCacheBytes > SOURCE_CACHE_MAX_BYTES && sourceCache.size > 1) {
+    const oldest = sourceCache.keys().next().value
+    if (oldest === undefined) break
+    const entry = sourceCache.get(oldest)
+    if (entry) sourceCacheBytes -= entry.bytes
+    sourceCache.delete(oldest)
+  }
+  while (sourceCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = sourceCache.keys().next().value
+    if (oldest === undefined) break
+    const entry = sourceCache.get(oldest)
+    if (entry) sourceCacheBytes -= entry.bytes
+    sourceCache.delete(oldest)
+  }
+}
+
 function rememberUrl(key: string, url: string, mediaType: string, data: string): void {
   urlCache.delete(key)
   urlCache.set(key, url)
-  sourceCache.delete(url)
-  sourceCache.set(url, { mediaType, data })
   while (urlCache.size > CACHE_MAX_ENTRIES) {
     const oldest = urlCache.keys().next().value
     if (oldest === undefined) break
     urlCache.delete(oldest)
   }
-  while (sourceCache.size > CACHE_MAX_ENTRIES) {
-    const oldest = sourceCache.keys().next().value
-    if (oldest === undefined) break
-    sourceCache.delete(oldest)
-  }
+  // The same bytes always map to the same URL; replace its prior entry without
+  // double-counting bytes.
+  const previous = sourceCache.get(url)
+  if (previous) sourceCacheBytes -= previous.bytes
+  sourceCache.delete(url)
+  sourceCache.set(url, { mediaType, data, bytes: data.length })
+  sourceCacheBytes += data.length
+  evictSources()
 }
 
 /** Test seam; also lets a config reload start from a clean slate. */
 export function clearMediaOffloadCache(): void {
   urlCache.clear()
   sourceCache.clear()
+  sourceCacheBytes = 0
 }
 
 /**
