@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -71,7 +71,10 @@ describe('stock Tailwind palette', () => {
   const counts = new Map<string, number>()
   for (const file of collectSources(SRC)) {
     const hits = readFileSync(file, 'utf8').match(PALETTE_CLASS)?.length ?? 0
-    if (hits > 0) counts.set(file.replace(`${SRC}/`, ''), hits)
+    // Normalize to forward slashes so the allowlist keys match on Windows too:
+    // join() yields backslashes there, and a hardcoded `${SRC}/` prefix misses.
+    const rel = file.slice(SRC.length + 1).split(sep).join('/')
+    if (hits > 0) counts.set(rel, hits)
   }
 
   it('is not used by any file outside the allowlist', () => {

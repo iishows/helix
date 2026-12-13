@@ -84,7 +84,16 @@ function Clear-Directory {
 Assert-WindowsHost
 Assert-Command bun
 Assert-Command bunx
+# Capture bun's directory BEFORE Import-VsDevEnvironment: VsDevCmd's `set` dump
+# replaces the whole process environment (including PATH), which drops the npm
+# bin directory bun lives in and makes `bun` unresolvable afterwards.
+$bunCmd = Get-Command bun -ErrorAction SilentlyContinue
+$bunDir = if ($bunCmd -and $bunCmd.Source) { Split-Path -Parent $bunCmd.Source } else { $null }
 Import-VsDevEnvironment
+# Re-append bun's directory so `bun`/`bunx` stay resolvable after the env swap.
+if ($bunDir -and (($env:PATH -split ';') -notcontains $bunDir)) {
+  $env:PATH = "$bunDir;$env:PATH"
+}
 
 if ($env:SKIP_INSTALL -ne '1') {
   Write-Step 'Installing root dependencies...'
