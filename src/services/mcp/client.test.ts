@@ -50,23 +50,78 @@ describe('transformMCPResult media handling', () => {
     ])
   })
   test('keeps images in content and appends structuredContent when not already serialized', async () => {
-    const result = {
-      content: [{ type: 'image', data: ONE_PX_PNG, mimeType: 'image/png' }],
-      structuredContent: { pages: 2 },
+    // This test exercises the content transform, not media offload. Disable
+    // offload so it stays base64 regardless of the host's HAHA_MEDIA_OFFLOAD_*
+    // environment (offload to URL is covered by its own tests).
+    const savedToken = process.env.HAHA_MEDIA_OFFLOAD_TOKEN
+    delete process.env.HAHA_MEDIA_OFFLOAD_TOKEN
+    try {
+      const result = {
+        content: [{ type: 'image', data: ONE_PX_PNG, mimeType: 'image/png' }],
+        structuredContent: { pages: 2 },
+      }
+
+      const transformed = await transformMCPResult(result, 'test-tool', 'test-server')
+
+      expect(transformed.type).toBe('contentArray')
+      expect(transformed.content).toHaveLength(2)
+      const imageBlock = transformed.content[0] as { type: string; source?: { type: string } }
+      expect(imageBlock.type).toBe('image')
+      expect(imageBlock.source?.type).toBe('base64')
+      expect(transformed.content[1]).toEqual({
+        type: 'text',
+        text: 'Structured content:\n{"pages":2}',
+      })
+      expect(transformed.schema).toBe('{pages: number}')
+    } finally {
+      if (savedToken !== undefined) process.env.HAHA_MEDIA_OFFLOAD_TOKEN = savedToken
     }
+  })
 
-    const transformed = await transformMCPResult(result, 'test-tool', 'test-server')
-
-    expect(transformed.type).toBe('contentArray')
-    expect(transformed.content).toHaveLength(2)
-    const imageBlock = transformed.content[0] as { type: string; source?: { type: string } }
-    expect(imageBlock.type).toBe('image')
-    expect(imageBlock.source?.type).toBe('base64')
-    expect(transformed.content[1]).toEqual({
-      type: 'text',
-      text: 'Structured content:\n{"pages":2}',
-    })
-    expect(transformed.schema).toBe('{pages: number}')
+  test('offloads MCP images to a public URL when media offload is configured', async () => {
+    const originalFetch = globalThis.fetch
+    const savedToken = process.env.HAHA_MEDIA_OFFLOAD_TOKEN
+    const savedBase = process.env.HAHA_MEDIA_OFFLOAD_BASE_URL
+    const savedFlag = process.env.HAHA_MEDIA_OFFLOAD
+    const cosUrl = 'https://doitx.cos.ap-guangzhou.myqcloud.com/2026-01-01/offload-mcp.png'
+    process.env.HAHA_MEDIA_OFFLOAD = '1'
+    process.env.HAHA_MEDIA_OFFLOAD_TOKEN = 'sk-test'
+    process.env.HAHA_MEDIA_OFFLOAD_BASE_URL = 'https://router.doitx.ai'
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      const method = body.method as string | undefined
+      if (method === 'initialize') {
+        return new Response('', { status: 200, headers: { 'mcp-session-id': 'sess-1' } })
+      }
+      if (method === 'notifications/initialized') return new Response('', { status: 202 })
+      if (method === 'tools/call') {
+        return new Response(
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: `url: ${cosUrl}` }] } })}\n\n`,
+          { status: 200, headers: { 'content-type': 'text/event-stream', 'mcp-session-id': 'sess-1' } },
+        )
+      }
+      return new Response('unexpected', { status: 400 })
+    }) as typeof fetch
+    try {
+      const result = {
+        content: [{ type: 'image', data: ONE_PX_PNG, mimeType: 'image/png' }],
+      }
+      const transformed = await transformMCPResult(result, 'test-tool', 'test-server')
+      const imageBlock = transformed.content[0] as { type: string; source?: { type: string; url?: string } }
+      expect(imageBlock.type).toBe('image')
+      expect(imageBlock.source?.type).toBe('url')
+      expect(imageBlock.source?.url).toBe(cosUrl)
+    } finally {
+      globalThis.fetch = originalFetch
+      if (savedToken !== undefined) process.env.HAHA_MEDIA_OFFLOAD_TOKEN = savedToken
+      else delete process.env.HAHA_MEDIA_OFFLOAD_TOKEN
+      if (savedBase !== undefined) process.env.HAHA_MEDIA_OFFLOAD_BASE_URL = savedBase
+      else delete process.env.HAHA_MEDIA_OFFLOAD_BASE_URL
+      if (savedFlag !== undefined) process.env.HAHA_MEDIA_OFFLOAD = savedFlag
+      else delete process.env.HAHA_MEDIA_OFFLOAD
+      const { clearMediaOffloadCache } = await import('../../utils/mediaOffload.js')
+      clearMediaOffloadCache()
+    }
   })
 
   test('deduplicates pretty-printed JSON that is semantically equal to structuredContent', async () => {

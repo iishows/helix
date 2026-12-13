@@ -74,6 +74,7 @@ import { getMCPUserAgent } from '../../utils/http.js'
 import { maybeNotifyIDEConnected } from '../../utils/ide.js'
 import { maybeResizeAndDownsampleImageBuffer } from '../../utils/imageResizer.js'
 import { logMCPDebug, logMCPError } from '../../utils/log.js'
+import { offloadSource, resolveMediaOffloadConfig } from '../../utils/mediaOffload.js'
 import {
   getBinaryBlobSavedMessage,
   getFormatDescription,
@@ -2737,15 +2738,26 @@ export async function transformResultContent(
         imageBuffer.length,
         ext,
       )
+      const mediaType = `image/${resized.mediaType}` as Base64ImageSource['media_type']
+      const base64 = resized.buffer.toString('base64')
+      // Offload to a public COS URL when configured, so this image does not get
+      // re-sent as multi-megabyte inline base64 on every subsequent turn. Best
+      // effort: an unconfigured/failed upload keeps the inline base64.
+      const offloadConfig = resolveMediaOffloadConfig()
+      if (offloadConfig) {
+        const { source } = await offloadSource(offloadConfig, {
+          type: 'base64',
+          media_type: mediaType,
+          data: base64,
+        })
+        if (source.type === 'url') {
+          return [{ type: 'image', source: { type: 'url', url: source.url } }]
+        }
+      }
       return [
         {
           type: 'image',
-          source: {
-            data: resized.buffer.toString('base64'),
-            media_type:
-              `image/${resized.mediaType}` as Base64ImageSource['media_type'],
-            type: 'base64',
-          },
+          source: { data: base64, media_type: mediaType, type: 'base64' },
         },
       ]
     }

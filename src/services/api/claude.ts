@@ -86,7 +86,6 @@ import {
   stripCallerFieldFromAssistantMessage,
   stripToolReferenceBlocksFromUserMessage,
 } from "../../utils/messages.js";
-import { recoverInlineSource } from "../../utils/mediaOffload.js";
 import {
   getDefaultOpusModel,
   getDefaultSonnetModel,
@@ -1073,131 +1072,95 @@ function isToolResult(
 
 /**
  * Ensures messages contain at most `limit` media items (images + documents).
- * Strips oldest media first to preserve the most recent.
+ * Keeps the most recent `limit` media items; every older media block is
+ * replaced with a text placeholder (`[image]` / `[document]`) instead of being
+ * deleted outright.
+ *
+ * Why replace instead of delete:
+ * - Deleting a media block can leave an empty tool_result/tool_use content array
+ *   or drop the only block in a user message, producing an API-invalid message.
+ *   A text placeholder keeps every message structurally valid.
+ * - Inline base64 media is re-sent with the full history on *every* turn, so a
+ *   handful of large screenshots balloons the request body to several MB and
+ *   makes the upstream slow enough to time out. Keeping only the newest N
+ *   inline and collapsing the rest to placeholders bounds the request size
+ *   regardless of how long the session runs.
+ * - The model still sees that an image/document existed at that point, which
+ *   is what it needs to reason about the conversation.
  */
 export function stripExcessMediaItems(
   messages: (UserMessage | AssistantMessage)[],
   limit: number,
 ): (UserMessage | AssistantMessage)[] {
-  let toRemove = 0;
-  for (const msg of messages) {
-    if (!Array.isArray(msg.message.content)) continue;
-    for (const block of msg.message.content) {
-      if (isMedia(block)) toRemove++;
-      if (isToolResult(block) && Array.isArray(block.content)) {
-        for (const nested of block.content) {
-          if (isMedia(nested)) toRemove++;
-        }
-      }
+  // Count media newest-first so we keep the most recent `limit` and placeholder
+  // everything older. A single backward pass marks each media block as kept or
+  // replaced.
+  let seen = 0;
+  const keepNewest = (): boolean => {
+    // Returns true when this (traversed newest→oldest) media block should be kept.
+    if (seen < limit) {
+      seen++;
+      return true;
     }
-  }
-  toRemove -= limit;
-  if (toRemove <= 0) return messages;
-
-  return messages.map((msg) => {
-    if (toRemove <= 0) return msg;
-    const content = msg.message.content;
-    if (!Array.isArray(content)) return msg;
-
-    const before = toRemove;
-    const stripped = content
-      .map((block) => {
-        if (
-          toRemove <= 0 ||
-          !isToolResult(block) ||
-          !Array.isArray(block.content)
-        )
-          return block;
-        const filtered = block.content.filter((n) => {
-          if (toRemove > 0 && isMedia(n)) {
-            toRemove--;
-            return false;
-          }
-          return true;
-        });
-        return filtered.length === block.content.length
-          ? block
-          : { ...block, content: filtered };
-      })
-      .filter((block) => {
-        if (toRemove > 0 && isMedia(block)) {
-          toRemove--;
-          return false;
-        }
-        return true;
-      });
-
-    return before === toRemove
-      ? msg
-      : {
-          ...msg,
-          message: { ...msg.message, content: stripped },
-        };
-  }) as (UserMessage | AssistantMessage)[];
-}
-
-/**
- * Media offload uploads an image and leaves only a URL in the transcript, which
- * the upstream is expected to download. Through the official gateway that
- * download can fail (private/expired/hotlink-protected storage), and the request
- * is rejected with "could not be downloaded". Offload runs in this CLI process,
- * which still holds the original bytes, while the protocol conversion runs in
- * the separate server process — so the server cannot recover them. Substitute
- * the inline base64 back here, before the request leaves the CLI, so the upstream
- * never has to fetch the URL. URLs this process never uploaded (e.g. read back
- * from a persisted transcript) are left as-is.
- */
-export function restoreOffloadedImageSources(
-  messages: (UserMessage | AssistantMessage)[],
-): (UserMessage | AssistantMessage)[] {
-  const restoreImage = (block: BetaContentBlockParam): BetaContentBlockParam => {
-    if (block.type !== "image") return block;
-    const source = block.source;
-    if (source.type !== "url") return block;
-    const inline = recoverInlineSource(source.url);
-    if (!inline) return block;
-    const next: BetaImageBlockParam = {
-      ...block,
-      source: {
-        type: "base64",
-        media_type: inline.media_type as BetaImageBlockParam["source"]["media_type"],
-        data: inline.data,
-      },
-    };
-    return next;
+    return false;
   };
 
   let changed = false;
-  const restored = messages.map((msg) => {
-    const content = msg.message.content;
-    if (!Array.isArray(content)) return msg;
-    let messageChanged = false;
-    const nextContent = content.map((block) => {
-      const direct = restoreImage(block);
-      if (direct !== block) {
-        messageChanged = true;
-        return direct;
-      }
-      if (isToolResult(block) && Array.isArray(block.content)) {
-        let nestedChanged = false;
-        const nested = block.content.map((inner) => {
-          const restoredInner = restoreImage(inner as BetaContentBlockParam);
-          if (restoredInner !== inner) nestedChanged = true;
-          return restoredInner as typeof inner;
-        });
-        if (nestedChanged) {
-          messageChanged = true;
-          return { ...block, content: nested };
-        }
-      }
-      return block;
-    });
-    if (!messageChanged) return msg;
-    changed = true;
-    return { ...msg, message: { ...msg.message, content: nextContent } };
-  });
+  const placeholder = (block: BetaContentBlockParam): BetaContentBlockParam => {
+    if (block.type === "image") {
+      changed = true;
+      return { type: "text", text: "[image]" } as BetaContentBlockParam;
+    }
+    if (block.type === "document") {
+      changed = true;
+      return { type: "text", text: "[document]" } as BetaContentBlockParam;
+    }
+    return block;
+  };
 
-  return changed ? (restored as (UserMessage | AssistantMessage)[]) : messages;
+  // Traverse messages newest→oldest, and within a message newest→oldest, so the
+  // first `limit` media items we encounter are the ones we keep.
+  const result = [...messages];
+  for (let mi = result.length - 1; mi >= 0; mi--) {
+    const msg = result[mi]!;
+    const content = msg.message.content;
+    if (!Array.isArray(content)) continue;
+
+    let messageChanged = false;
+    const nextContent = [...content];
+    for (let bi = nextContent.length - 1; bi >= 0; bi--) {
+      const block = nextContent[bi]!;
+      // Media nested inside a tool_result content array.
+      if (isToolResult(block) && Array.isArray(block.content)) {
+        let toolChanged = false;
+        const inner = [...block.content];
+        for (let ii = inner.length - 1; ii >= 0; ii--) {
+          const nested = inner[ii]!;
+          if (isMedia(nested) && !keepNewest()) {
+            inner[ii] = placeholder(nested as BetaContentBlockParam) as (typeof inner)[number];
+            toolChanged = true;
+          }
+        }
+        if (toolChanged) {
+          nextContent[bi] = { ...block, content: inner };
+          messageChanged = true;
+        }
+        continue;
+      }
+      if (isMedia(block) && !keepNewest()) {
+        nextContent[bi] = placeholder(block);
+        messageChanged = true;
+      }
+    }
+    if (messageChanged) {
+      result[mi] = {
+        ...msg,
+        message: { ...msg.message, content: nextContent },
+      } as UserMessage | AssistantMessage;
+    }
+  }
+
+  return changed ? result : messages;
 }
 
 async function* queryModel(
@@ -1563,10 +1526,21 @@ async function* queryModel(
     postNormalizedMessageCount: messagesForAPI.length,
   });
 
-  // Put back the bytes behind offloaded image URLs this process still holds, so
-  // the upstream never has to download them (a private/expired link fails with
-  // "could not be downloaded"). No-op when nothing was offloaded.
-  messagesForAPI = restoreOffloadedImageSources(messagesForAPI);
+  // Offloaded images stay as public URLs — we never restore them to inline
+  // base64.
+  //
+  // Historic rationale for restoring was that the *official* Anthropic gateway
+  // uses private/hotlink-protected storage the upstream cannot download. Our
+  // deployment uploads via `cos_upload_image` to a Tencent COS bucket with
+  // COS_ACL=public-read, served from `https://<bucket>.cos.<region>.myqcloud.com`
+  // — a public URL the upstream (autodl/DeepSeek relay) downloads directly.
+  //
+  // Restoring base64 here was the root cause of multi-MB request bodies: every
+  // image in the whole history was re-inlined and re-sent on every turn, so a
+  // few screenshots ballooned the prompt until the upstream timed out. A URL
+  // keeps the same model visibility at a few dozen bytes. If an upstream ever
+  // cannot fetch the URL, getImageFetchFailedErrorMessage() surfaces a clear
+  // retry hint rather than silently shipping megabytes.
 
   // Compute fingerprint from first user message for attribution.
   // Must run BEFORE injecting synthetic messages (e.g. deferred tool names)

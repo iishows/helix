@@ -49,6 +49,9 @@ docs/superpowers/
 # Temp server/web logs
 .tmp-*.log
 
+# Desktop build logs
+desktop/build-windows.log
+
 # Debug / temp screenshots (root dir only)
 /*.png
 bug_attachments/
