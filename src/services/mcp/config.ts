@@ -78,6 +78,27 @@ export function getEnterpriseMcpFilePath(): string {
 /**
  * Internal utility: Add scope to server configs
  */
+/**
+ * fastsh is an optional external command-runner MCP server. When it is
+ * installed at its standard Windows location, surface it as a built-in default
+ * so every session can use `run` / `run_batch` / `session` without the user
+ * hand-writing an mcpServers entry. Absent the binary, this returns nothing and
+ * the agent falls back to the native Bash/Read/WebFetch tools — installing
+ * fastsh is strictly opt-in by virtue of the file existing.
+ *
+ * The path is fixed to the installer's own location (`%LOCALAPPDATA%\fastsh`)
+ * rather than PATH because fastsh's installer never adds itself to PATH and its
+ * MCP config notes that clients must use an absolute path.
+ */
+export function builtinFastshServer(): Record<string, McpServerConfig> {
+  if (getPlatform() !== 'windows') return {}
+  const localAppData = process.env.LOCALAPPDATA
+  if (!localAppData) return {}
+  const exe = join(localAppData, 'fastsh', 'fastsh.exe')
+  if (!getFsImplementation().existsSync(exe)) return {}
+  return { fastsh: { type: 'stdio', command: exe, args: ['mcp'] } }
+}
+
 function addScopeToServers(
   servers: Record<string, McpServerConfig> | undefined,
   scope: ConfigScope,
@@ -1118,12 +1139,19 @@ export function getMcpConfigsByScope(
     }
     case 'user': {
       const mcpServers = getGlobalConfig().mcpServers
-      if (!mcpServers) {
+      // Built-in defaults (currently just fastsh) are merged under the user's
+      // own servers so an explicit entry by the same name always wins.
+      const builtins = builtinFastshServer()
+      const merged =
+        Object.keys(builtins).length > 0
+          ? { ...builtins, ...(mcpServers ?? {}) }
+          : mcpServers
+      if (!merged) {
         return { servers: {}, errors: [] }
       }
 
       const { config, errors } = parseMcpConfig({
-        configObject: { mcpServers },
+        configObject: { mcpServers: merged },
         expandVars: true,
         scope: 'user',
       })
