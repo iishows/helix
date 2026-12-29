@@ -37,6 +37,34 @@ export const TRACE_WINDOW_RECORD_LIMIT = 10_000
 export const TRACE_WINDOW_BYTES_LIMIT = 64 * 1024 * 1024
 export const TRACE_OVERVIEW_LIMIT = 100
 const TRACE_LEGACY_FULL_BYTES_LIMIT = 8 * 1024 * 1024
+/**
+ * Hard ceiling for one session's `<sessionId>.jsonl` trace file. Traces are
+ * append-only, so without a cap a long or chatty session grows the file without
+ * bound. Once a file reaches this size further records are dropped; the reader
+ * already tolerates a frozen/truncated file via detectSourceChange's `truncate`
+ * rebuild path, so no read-side change is needed.
+ */
+export const TRACE_FILE_BYTES_LIMIT = 128 * 1024 * 1024
+
+/**
+ * Effective per-file cap. `CC_HAHA_TRACE_FILE_BYTES_LIMIT` (a positive integer)
+ * overrides the constant so tests and operators can lower it; invalid or
+ * non-positive values fall back to the built-in limit.
+ */
+export function traceFileBytesLimit(): number {
+  const raw = process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT
+  if (raw) {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed)
+  }
+  return TRACE_FILE_BYTES_LIMIT
+}
+/**
+ * Retention for the whole traces corpus directory. Files older than
+ * GENERAL_CLEANUP_PERIOD_DAYS are removed, then the newest files are kept up to
+ * this total; older files are deleted oldest-first until the corpus fits.
+ */
+export const TRACE_CORPUS_BYTES_LIMIT = 512 * 1024 * 1024
 export type TraceOverviewOptions = {
   offset?: number
   limit?: number
@@ -318,6 +346,8 @@ type TraceIndexState = {
 
 const traceIndexStates = new Map<string, TraceIndexState>()
 const unavailableTraceIndexPaths = new Set<string>()
+/** Sessions whose capped trace file we have already reported this process. */
+const traceFileCappedReported = new Set<string>()
 const traceIndexBusyCooldownUntil = new Map<string, number>()
 let traceAppendBeforeWriteHookForTests: (() => Promise<void>) | null = null
 let traceProjectionAfterIndexHookForTests: ((target: TraceIndexTarget) => Promise<void>) | null = null
@@ -2916,6 +2946,15 @@ async function appendTraceEntry(sessionId: string, entry: TraceFileEntry): Promi
     .then(async () => {
       await traceAppendBeforeWriteHookForTests?.()
       await fs.mkdir(dirname(filePath), { recursive: true })
+      // Cheap up-front size check so a capped file does not keep re-appending
+      // and re-projecting. The authoritative stat happens after append below;
+      // this only gates the common already-full case.
+      const before = await fs.stat(filePath).catch(() => null)
+      const fileLimit = traceFileBytesLimit()
+      if (before && before.size >= fileLimit) {
+        noteTraceFileCapped(normalizedSessionId, fileLimit)
+        return
+      }
       const line = Buffer.from(`${JSON.stringify(boundedTraceEntry(entry))}\n`, 'utf-8')
       await fs.appendFile(filePath, line)
       const after = await fs.stat(filePath)
@@ -2930,6 +2969,95 @@ async function appendTraceEntry(sessionId: string, entry: TraceFileEntry): Promi
       traceWriteQueues.delete(queueKey)
     }
   }
+}
+
+/** Report a session hitting the single-file cap at most once per process. */
+function noteTraceFileCapped(sessionId: string, fileLimit: number): void {
+  if (traceFileCappedReported.has(sessionId)) return
+  traceFileCappedReported.add(sessionId)
+  console.error(
+    `Trace capture: ${sessionId} reached the ${fileLimit}-byte file cap; further records are dropped. The file is cleaned up by the background retention sweep.`,
+  )
+}
+
+export type TraceCleanupResult = { deleted: number; errors: number }
+
+/**
+ * Retention sweep for the traces corpus directory, mirroring the shape of the
+ * other cleanup.ts sweeps:
+ *  - delete `<sessionId>.jsonl` files whose mtime is older than `cutoffDate`;
+ *  - then, if the surviving corpus exceeds `TRACE_CORPUS_BYTES_LIMIT`, delete
+ *    oldest-first until it fits.
+ * Each removed session's trace-index rows are dropped via deleteSessionTrace so
+ * the sqlite index does not retain orphaned projections.
+ */
+export async function cleanupOldTraceFiles(
+  cutoffDate: Date,
+  corpusBytesLimit = TRACE_CORPUS_BYTES_LIMIT,
+): Promise<TraceCleanupResult> {
+  const result: TraceCleanupResult = { deleted: 0, errors: 0 }
+  const storageDir = getTraceStorageDir()
+
+  let names: string[]
+  try {
+    names = (await fs.readdir(storageDir)).filter(name => name.endsWith('.jsonl'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result
+    result.errors += 1
+    return result
+  }
+
+  const files: { name: string; sessionId: string; size: number; mtimeMs: number }[] = []
+  for (const name of names) {
+    try {
+      const path = join(storageDir, name)
+      const stat = await fs.stat(path)
+      if (!stat.isFile()) continue
+      files.push({
+        name,
+        sessionId: name.slice(0, -'.jsonl'.length),
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      })
+    } catch {
+      result.errors += 1
+    }
+  }
+
+  const toDelete = new Set<string>(
+    files.filter(file => file.mtimeMs < cutoffDate.getTime()).map(file => file.name),
+  )
+
+  let remainingBytes = files
+    .filter(file => !toDelete.has(file.name))
+    .reduce((sum, file) => sum + file.size, 0)
+  if (remainingBytes > corpusBytesLimit) {
+    const byAgeAsc = files
+      .filter(file => !toDelete.has(file.name))
+      .sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const file of byAgeAsc) {
+      if (remainingBytes <= corpusBytesLimit) break
+      toDelete.add(file.name)
+      remainingBytes -= file.size
+    }
+  }
+
+  for (const name of toDelete) {
+    const sessionId = name.slice(0, -'.jsonl'.length)
+    try {
+      // Prefer the service path so the cached read + sqlite rows are dropped in
+      // one place; fall back to a raw unlink if the index is unavailable.
+      const deleted = await traceCaptureService.deleteSessionTrace(sessionId)
+      if (!deleted.deleted) {
+        await fs.unlink(join(storageDir, name)).catch(() => {})
+      }
+      result.deleted += 1
+    } catch {
+      result.errors += 1
+    }
+  }
+
+  return result
 }
 
 type TraceFileSnapshot = {

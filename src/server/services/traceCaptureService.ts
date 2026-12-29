@@ -1,5 +1,6 @@
 export {
   captureResponseTraceSnapshot,
+  cleanupOldTraceFiles,
   clearTraceCaptureStateForTests,
   drainTraceCaptureForTests,
   createTraceCallId,
@@ -17,12 +18,14 @@ export {
   TRACE_LIST_PREVIEW_CHARS,
   TRACE_STREAM_CAPTURE_BYTES,
   traceCaptureService,
+  traceFileBytesLimit,
   trimTraceCallPreviews,
   updateTraceCaptureSettings,
 } from '../../services/api/traceCapture.js'
 export type {
   RecordTraceCallInput,
   RecordTraceEventInput,
+  TraceCleanupResult,
   TraceBodySnapshot,
   TraceCaptureSettings,
   TraceCallStatus,

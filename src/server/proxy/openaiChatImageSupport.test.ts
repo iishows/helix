@@ -38,6 +38,20 @@ describe('isOpenAIChatImageRejection', () => {
     expect(isOpenAIChatImageRejection(422, refusals[2]!, withImage)).toBe(true)
   })
 
+  test('does not treat a per-image content problem as a text-only model', () => {
+    // "unsupported image format" / "image type gif is not supported" match the
+    // broad text-only vocabulary but name the image, not the model's modality.
+    // Learning text-only from these would strip every later image for a vision
+    // model, so they must not reach the fallback.
+    for (const problem of [
+      'unsupported image format: image/bmp',
+      'Image type gif is not supported',
+      'unsupported image MIME type: image/heic',
+    ]) {
+      expect(isOpenAIChatImageRejection(400, problem, withImage)).toBe(false)
+    }
+  })
+
   test('rejects failures about one particular image', () => {
     const imageProblems = [
       "You uploaded an unsupported image. Please make sure your image has of one the following formats: ['png', 'jpeg', 'gif', 'webp'].",

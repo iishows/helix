@@ -6,6 +6,7 @@ export const BUSINESS_ERROR_CODES = {
   IMAGE_UNSUPPORTED: 'image_unsupported',
   IMAGE_COUNT_EXCEEDED: 'image_count_exceeded',
   IMAGE_FETCH_FAILED: 'image_fetch_failed',
+  IMAGE_REQUEST_REJECTED: 'image_request_rejected',
   REQUEST_TOO_LARGE: 'request_too_large',
   PROMPT_TOO_LONG: 'prompt_too_long',
   AUTO_MODE_UNAVAILABLE: 'auto_mode_unavailable',
@@ -33,6 +34,10 @@ export const BUSINESS_ERROR_MEDIA_BLOCK_TYPES: Partial<
   // The upstream could not fetch a referenced image URL (e.g. 403/404). The same
   // link will keep failing every turn, so strip it like an unsupported image.
   [BUSINESS_ERROR_CODES.IMAGE_FETCH_FAILED]: ['image'],
+  // An unrecognized 400/422 on an image block: strip the image to recover a
+  // poisoned session, but the neutral wording does not presume a text-only
+  // model — the image may just be the thing this provider choked on.
+  [BUSINESS_ERROR_CODES.IMAGE_REQUEST_REJECTED]: ['image'],
 }
 
 /**

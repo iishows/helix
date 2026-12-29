@@ -95,6 +95,11 @@ function configureConnection(database: Database): void {
   database.exec('PRAGMA foreign_keys = ON')
   database.exec('PRAGMA wal_autocheckpoint = 1000')
   database.exec(`PRAGMA journal_size_limit = ${16 * 1024 * 1024}`)
+  // INCREMENTAL lets deleted rows' pages be reclaimed later via
+  // incremental_vacuum without the full-file cost/lock of VACUUM. Switching
+  // auto_vacuum mode needs a VACUUM to take effect on an existing file (done
+  // in the background reclaim pass), but the PRAGMA is harmless on every open.
+  database.exec('PRAGMA auto_vacuum = INCREMENTAL')
 }
 
 function fileSize(path: string): number {

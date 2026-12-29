@@ -8,10 +8,12 @@ import {
   getRetryableAPIErrorDiagnostics,
   getPromptTooLongTokenGap,
   getImageUnsupportedErrorMessage,
+  getImageRequestRejectedErrorMessage,
   getImageCountExceededErrorMessage,
   getImageFetchFailedErrorMessage,
   isContextOverflowErrorText,
   isImageCountExceededError,
+  isImageContentProblemMessage,
   isImageFetchFailedError,
   isUnsupportedImageInputErrorMessage,
   measureRequestPayload,
@@ -36,6 +38,25 @@ describe('image unsupported API errors', () => {
     expect(isUnsupportedImageInputErrorMessage('image exceeds maximum')).toBe(false)
   })
 
+  test('a per-image content problem is never read as a text-only model', () => {
+    // doitx/gateways return these 400s for vision models too. The wording
+    // includes "image" + "unsupported/not supported", so the broadest matcher
+    // would otherwise mislabel them as a model lacking vision.
+    const contentProblems = [
+      'unsupported image format: image/bmp',
+      'Image type gif is not supported',
+      'unsupported image MIME type: image/heic',
+      'could not decode image: unsupported data',
+      'failed to download image: unsupported protocol',
+      'image exceeds the 5 MB maximum',
+      'Image count 6 exceeds limit 4 per request.',
+    ]
+    for (const message of contentProblems) {
+      expect(isImageContentProblemMessage(message)).toBe(true)
+      expect(isUnsupportedImageInputErrorMessage(message)).toBe(false)
+    }
+  })
+
   test('maps unsupported image rejections to a recoverable synthetic error', () => {
     const msg = getAssistantMessageFromError(
       new Error('This model does not support image blocks'),
@@ -52,7 +73,7 @@ describe('image unsupported API errors', () => {
     })
   })
 
-  test('falls back to image_unsupported when a 400 with unrecognized wording hit a request carrying images', () => {
+  test('falls back to image_request_rejected (not image_unsupported) on an unrecognized image 400', () => {
     const message = 'unsupported content block type: only text is allowed for this model'
     const error = new APIError(
       400,
@@ -87,9 +108,79 @@ describe('image unsupported API errors', () => {
       messagesForAPI: messagesForAPI as never,
     })
 
+    // The image is still stripped to recover the session, but we do not claim
+    // the model lacks vision: the neutral code carries the raw upstream text.
     expect(msg.isApiErrorMessage).toBe(true)
-    expect(msg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_UNSUPPORTED)
+    expect(msg.businessErrorCode).toBe(BUSINESS_ERROR_CODES.IMAGE_REQUEST_REJECTED)
     expect(msg.sourceModel).toBe('deepseek-v4-pro')
+    expect(msg.message.content[0]).toMatchObject({
+      type: 'text',
+      text: getImageRequestRejectedErrorMessage(),
+    })
+  })
+
+  test('does not fall back to image_unsupported when the upstream blames one image, not the model', () => {
+    // A gateway returns these 400s for multimodal models too (bad image, bad
+    // format, failed download). The wording matches the broad "image + not
+    // supported" vocabulary, so without the content-problem guard the fallback
+    // told the user the model cannot see and stripped every later image.
+    const messagesForAPI = [
+      {
+        type: 'user' as const,
+        message: {
+          role: 'user' as const,
+          content: [
+            { type: 'text', text: 'look at this' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA' } },
+          ],
+        },
+      },
+    ]
+    for (const message of [
+      'unsupported image format: image/bmp',
+      'Image type gif is not supported',
+      'could not decode image: unsupported data',
+      'failed to download image: unsupported protocol',
+    ]) {
+      const error = new APIError(
+        400,
+        { type: 'error', error: { type: 'invalid_request_error', message } },
+        message,
+        undefined,
+      )
+      const msg = getAssistantMessageFromError(error, 'doitx-3.0-pro', {
+        messagesForAPI: messagesForAPI as never,
+      })
+      // Whatever specific bucket it lands in, it must never be the text-only
+      // model label that strips every later image.
+      expect(msg.businessErrorCode).not.toBe(BUSINESS_ERROR_CODES.IMAGE_UNSUPPORTED)
+    }
+  })
+
+  test('fallback hint is not shown; a per-image 400 keeps the upstream wording', () => {
+    const message = 'unsupported image format: image/bmp'
+    const error = new APIError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message } },
+      message,
+      undefined,
+    )
+    const msg = getAssistantMessageFromError(error, 'doitx-3.0-pro', {
+      messagesForAPI: [
+        {
+          type: 'user' as const,
+          message: {
+            role: 'user' as const,
+            content: [
+              { type: 'text', text: 'look' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA' } },
+            ],
+          },
+        },
+      ] as never,
+    })
+    expect(msg.businessErrorCode).not.toBe(BUSINESS_ERROR_CODES.IMAGE_UNSUPPORTED)
+    expect(JSON.stringify(msg.message.content)).not.toContain(getImageUnsupportedErrorMessage())
   })
 
   test('does not fall back to image_unsupported when the failed request carried no images', () => {

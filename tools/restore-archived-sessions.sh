@@ -27,11 +27,14 @@ if [ $# -eq 0 ]; then
     # a single archived session can carry tens of thousands of backup files, so a
     # recursive stat/du would stall for these directories.
     n=0; mb=0
-    while IFS= read -r f; do
+    # 用 bash glob 枚举 depth-2 的 *.jsonl，不 spawn 外部 find/subprocess
+    shopt -s nullglob
+    for f in "$b"/*/*.jsonl; do
+      case "$f" in */file-history/*) continue;; esac
       n=$((n + 1))
       sz=$(stat -c%s "$f" 2>/dev/null || echo 0)
       mb=$((mb + sz / 1024 / 1024))
-    done < <(find "$b" -maxdepth 2 -name '*.jsonl' ! -path '*/file-history/*')
+    done
     echo "  $(basename "$b")  ${n}个会话  ${mb}MB(transcript)"
   done
   echo ""
@@ -47,7 +50,9 @@ echo "批次: $BATCH"
 echo "------------------------------------------------------------"
 
 restored=0
-while IFS= read -r f; do
+# 用 bash glob 枚举 depth-2 的 *.jsonl，不 spawn 外部 find/subprocess
+shopt -s nullglob
+for f in "$BATCH"/*/*.jsonl; do
   rel="${f#$BATCH/}"
   case "$rel" in file-history/*) continue;; esac   # file-history 单独处理
   sid=$(basename "$f" .jsonl)
@@ -59,7 +64,7 @@ while IFS= read -r f; do
     mkdir -p "$(dirname "$dest")"
     mv "$f" "$dest"
   fi
-done < <(find "$BATCH" -maxdepth 2 -name '*.jsonl' ! -path '*/file-history/*')
+done
 
 # file-history：仅在真正恢复时，把整批里存在的对应目录移回
 if [ "$APPLY" = "1" ] && [ -d "$BATCH/file-history" ]; then

@@ -59,9 +59,12 @@ import {
   StreamEndedEarlyError,
 } from './streamFallback.js'
 import { StreamWatchdogTimeoutError } from './streamWatchdog.js'
-import { isUnsupportedImageInputErrorMessage } from './unsupportedImageInput.js'
+import {
+  isImageContentProblemMessage,
+  isUnsupportedImageInputErrorMessage,
+} from './unsupportedImageInput.js'
 
-export { isUnsupportedImageInputErrorMessage }
+export { isImageContentProblemMessage, isUnsupportedImageInputErrorMessage }
 
 // Presentation only: classifiers, retries and diagnostic metadata keep the
 // original SDK error. Decode envelopes structurally so escaped quotes/newlines
@@ -278,6 +281,19 @@ export function getImageUnsupportedErrorMessage(): string {
   return getIsNonInteractiveSession()
     ? 'This model does not support images. Continue with text, or switch to a vision-capable model and send the image again.'
     : 'This model does not support images. Double press esc to go back, switch to a vision-capable model, or continue with text.'
+}
+
+/**
+ * Hint for a request the upstream rejected on an image block but whose wording
+ * we could not pin to "model lacks vision". The image is stripped to keep the
+ * session usable, but the model may well have vision (a bad image, a gateway
+ * quirk, a transient 400) — so this does not claim the model cannot see, and
+ * the raw upstream text is shown underneath via the billing side channel.
+ */
+export function getImageRequestRejectedErrorMessage(): string {
+  return getIsNonInteractiveSession()
+    ? 'The provider rejected a request containing an image. The image has been removed from the conversation; resend a smaller/clearer image, or switch models, then retry.'
+    : 'The provider rejected a request containing an image. The image has been removed from the conversation so you can continue; double press esc to go back and resend a smaller/clearer image, or switch models.'
 }
 
 /**
@@ -1308,17 +1324,30 @@ export function getAssistantMessageFromError(
   // treat it as an image rejection so the image is stripped from later turns.
   // The strip is gated to sourceModel, so a false positive only affects the
   // exact model that failed — switching models replays the image.
+  //
+  // But a failure that names a problem with the image itself (format, size,
+  // download, decode, count) is not the model lacking vision: doitx/gateways
+  // return such 400s for multimodal models all the time. Labelling those
+  // "this model does not support images" is a false alarm and strips every
+  // later image, so surface them as the raw upstream error instead.
+  //
+  // When we cannot confirm the model lacks vision, still surface the raw
+  // upstream text rather than claiming "this model does not support images".
+  // The image is stripped (via BUSINESS_ERROR_MEDIA_BLOCK_TYPES) so the session
+  // recovers, but the wording stays neutral: the model may well have vision and
+  // simply choke on this one request.
   if (
     error instanceof APIError &&
     (error.status === 400 || error.status === 422) &&
     options?.messagesForAPI &&
-    messagesContainImageBlock(options.messagesForAPI)
+    messagesContainImageBlock(options.messagesForAPI) &&
+    !isImageContentProblemMessage(error.message)
   ) {
     return createAssistantAPIErrorMessage({
-      content: getImageUnsupportedErrorMessage(),
+      content: getImageRequestRejectedErrorMessage(),
       error: 'invalid_request',
       errorDetails: error.message,
-      businessErrorCode: BUSINESS_ERROR_CODES.IMAGE_UNSUPPORTED,
+      businessErrorCode: BUSINESS_ERROR_CODES.IMAGE_REQUEST_REJECTED,
       sourceModel: model,
     })
   }

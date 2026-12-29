@@ -38,7 +38,10 @@ total_moved=0
 total_bytes=0
 cd "$DATA/projects" 2>/dev/null || { echo "找不到 $DATA/projects"; exit 1; }
 
-for f in $(find . -maxdepth 2 -name '*.jsonl' -not -path '*/subagents/*'); do
+# 用 bash glob 枚举 depth-2 的 *.jsonl，不 spawn 外部 find/subprocess（避免子进程句柄问题）
+shopt -s nullglob
+for f in */*.jsonl; do
+  case "$f" in */subagents/*) continue;; esac
   size=$(stat -c%s "$f" 2>/dev/null || echo 0)
   [ "$size" -lt "$min_bytes" ] && continue
   mtime=$(stat -c%Y "$f" 2>/dev/null || echo "$now")

@@ -18,6 +18,7 @@ import {
   setTraceFullSnapshotAfterReadHookForTests,
   setTraceProjectionAfterIndexHookForTests,
   traceCaptureService,
+  traceFileBytesLimit,
   updateTraceCaptureSettings,
 } from '../services/traceCaptureService.js'
 import { sessionService } from '../services/sessionService.js'
@@ -1197,6 +1198,48 @@ describe('trace capture service', () => {
       globalThis.fetch = originalFetch
       if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
       else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+    }
+  })
+
+  test('drops further records once a session trace file reaches the byte cap', async () => {
+    const originalLimit = process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT
+    process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT = '400'
+    try {
+      const sessionId = 'session-trace-capped'
+      const tracePath = path.join(tmpDir, 'cc-haha', 'traces', `${sessionId}.jsonl`)
+      await fs.mkdir(path.dirname(tracePath), { recursive: true })
+      // Pre-fill the file past the cap so the next append is refused.
+      await fs.writeFile(tracePath, 'x'.repeat(400))
+      const sizeAfterFill = (await fs.stat(tracePath)).size
+
+      await traceCaptureService.recordCall({
+        sessionId,
+        source: 'proxy',
+        request: { body: { model: 'gpt-5.5' } },
+      })
+
+      // The append is refused, so the capped file does not grow.
+      expect((await fs.stat(tracePath)).size).toBe(sizeAfterFill)
+    } finally {
+      if (originalLimit === undefined) delete process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT
+      else process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT = originalLimit
+    }
+  })
+
+  test('traceFileBytesLimit honors the env override and rejects junk', () => {
+    const original = process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT
+    try {
+      delete process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT
+      expect(traceFileBytesLimit()).toBe(128 * 1024 * 1024)
+      process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT = '1024'
+      expect(traceFileBytesLimit()).toBe(1024)
+      process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT = '-5'
+      expect(traceFileBytesLimit()).toBe(128 * 1024 * 1024)
+      process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT = 'nope'
+      expect(traceFileBytesLimit()).toBe(128 * 1024 * 1024)
+    } finally {
+      if (original === undefined) delete process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT
+      else process.env.CC_HAHA_TRACE_FILE_BYTES_LIMIT = original
     }
   })
 })

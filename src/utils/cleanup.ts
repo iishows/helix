@@ -388,13 +388,41 @@ export async function cleanupOldFileHistoryBackups(): Promise<CleanupResult> {
       fileHistorySessionsDirs.map(async fileHistorySessionDir => {
         try {
           const stats = await fsImpl.stat(fileHistorySessionDir)
+          // Fast path: an entirely stale session drops in one go. Resume keeps
+          // a dir's mtime fresh via hardlink migration, so the file-level sweep
+          // below is what actually reclaims backups in recently-touched sessions.
           if (stats.mtime < cutoffDate) {
             await fsImpl.rm(fileHistorySessionDir, {
               recursive: true,
               force: true,
             })
             result.messages++
+            return
           }
+
+          let backupDirents: Awaited<ReturnType<typeof fsImpl.readdir>>
+          try {
+            backupDirents = await fsImpl.readdir(fileHistorySessionDir)
+          } catch {
+            result.errors++
+            return
+          }
+
+          let removedAny = false
+          for (const backupDirent of backupDirents) {
+            if (!backupDirent.isFile()) continue
+            const backupPath = join(fileHistorySessionDir, backupDirent.name)
+            try {
+              if (await unlinkIfOld(backupPath, cutoffDate, fsImpl)) {
+                result.messages++
+                removedAny = true
+              }
+            } catch {
+              result.errors++
+            }
+          }
+          // Session dir went empty after pruning its backups: drop it too.
+          if (removedAny) await tryRmdir(fileHistorySessionDir, fsImpl)
         } catch {
           result.errors++
         }
@@ -634,6 +662,51 @@ export async function cleanupOldVersionsThrottled(): Promise<void> {
   }
 }
 
+/**
+ * Reclaim local-index SQLite disk space at most once per day. The reclaim
+ * module lives in the server bundle, so it is imported lazily; the marker file
+ * (same shape as cleanupOldVersionsThrottled) keeps the VACUUM/incremental pass
+ * off the hot path on repeated launches.
+ */
+export async function reclaimIndexDiskSpaceThrottled(): Promise<void> {
+  const markerPath = join(getClaudeConfigHomeDir(), '.index-reclaim')
+
+  try {
+    const stat = await fs.stat(markerPath)
+    if (Date.now() - stat.mtimeMs < ONE_DAY_MS) {
+      logForDebugging('index reclaim: skipping, ran recently')
+      return
+    }
+  } catch {
+    // No marker yet; proceed.
+  }
+
+  try {
+    await lockfile.lock(markerPath, { retries: 0, realpath: false })
+  } catch {
+    logForDebugging('index reclaim: skipping, lock held')
+    return
+  }
+
+  try {
+    const { reclaimIndexDiskSpace } = await import(
+      '../server/services/localIndex/reclaim.js'
+    )
+    const results = reclaimIndexDiskSpace()
+    const failures = results.filter(r => r.error)
+    if (failures.length > 0) {
+      logForDebugging(
+        `index reclaim: ${failures.length}/${results.length} db(s) skipped: ${failures.map(f => f.error).join('; ')}`,
+      )
+    }
+    await fs.writeFile(markerPath, new Date().toISOString())
+  } catch (error) {
+    logError(error as Error)
+  } finally {
+    await lockfile.unlock(markerPath, { realpath: false }).catch(() => {})
+  }
+}
+
 export async function cleanupOldMessageFilesInBackground(): Promise<void> {
   // If settings have validation errors but the user explicitly set cleanupPeriodDays,
   // skip cleanup entirely rather than falling back to the default (365 days).
@@ -654,6 +727,18 @@ export async function cleanupOldMessageFilesInBackground(): Promise<void> {
   await cleanupOldDebugLogs()
   await cleanupOldImageCaches()
   await cleanupOldPastes(getGeneralCleanupCutoffDate())
+  // Trace capture + local-index reclaim live in the server bundle (they own
+  // sqlite). Import lazily so CLI-only entrypoints that import cleanup.ts never
+  // pull sqlite in.
+  try {
+    const { cleanupOldTraceFiles } = await import(
+      '../server/services/traceCaptureService.js'
+    )
+    await cleanupOldTraceFiles(getGeneralCleanupCutoffDate())
+  } catch (error) {
+    logError(error as Error)
+  }
+  await reclaimIndexDiskSpaceThrottled()
   const removedWorktrees = await cleanupStaleAgentWorktrees(getGeneralCleanupCutoffDate())
   if (removedWorktrees > 0) {
     logEvent('tengu_worktree_cleanup', { removed: removedWorktrees })

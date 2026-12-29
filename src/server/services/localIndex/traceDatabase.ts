@@ -53,6 +53,9 @@ function configureConnection(database: Database): void {
   database.exec('PRAGMA foreign_keys = ON')
   database.exec('PRAGMA wal_autocheckpoint = 1000')
   database.exec(`PRAGMA journal_size_limit = ${8 * 1024 * 1024}`)
+  // INCREMENTAL lets deleted rows' pages be reclaimed via incremental_vacuum
+  // without a full VACUUM. See database.ts configureConnection.
+  database.exec('PRAGMA auto_vacuum = INCREMENTAL')
 }
 
 export function openTraceIndexDatabase(options?: {
